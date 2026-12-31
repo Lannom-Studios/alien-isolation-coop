@@ -1359,6 +1359,16 @@ def installs():
         and get(epic, "dxgi.dll") == b"dll 51 A:I Co-op "
         and mod(epic) == want(main)
     ), out
+    # and the telemetry edition over the standard one: it asks, and its next updates are of its own kind
+    rc, out = windows(
+        os.path.join(unzip(fifth, os.path.join(root, "Downloads", "telemetry")), "Install.cmd"),
+        "-Game",
+        epic,
+        "-Reports",
+        "yes",
+    )
+    assert rc == 0 and get(epic, "coop/reports.txt") == b"yes\r\n" and mod(epic) == want(fifth), out
+    assert json.loads(get(epic, "coop/build.json"))["edition"] == "telemetry"
     # another mod's dxgi.dll: neither replaced nor removed
     put(epic, "dxgi.dll", b"MZ ReShade")
     rc, out = windows(os.path.join(epic, "Install.cmd"))
