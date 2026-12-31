@@ -3403,7 +3403,7 @@ static const WaitRow kWaits[20] = {
         "M01_Pt01 / KeyPadKeyCard_1.key_accepted"},
     {0x8D27AA1D, 0x421B642F, 9, {84.344f, -11.919f, 43.582f}, {7.0f, 2.5f, 4.576f}, 0.9659f, 0.2588f, "BSP_LV426_PT01",
         "M13_Pt01 / PTB_FinalVista.on_entered"},
-    {0x9BE5807A, 0x3CDDB0CB, 6, {18.0f, 3.0f, -35.0f}, {200.0f, 15.0f, 200.0f}, 1.0f, 0.0f, "TECH_HUB",
+    {0x9BE5807A, 0x3CDDB0CB, 6, {18.0f, 2.5f, -92.5f}, {200.0f, 14.5f, 107.5f}, 1.0f, 0.0f, "TECH_HUB",
         "M06_Pt02 / pt_AlienFirstGlimpseSpawn.on_entered"},
     {0xC59B5738, 0xF2A9DB13, 1, {47.5f, 19.5f, -0.4f}, {7.5f, 3.0f, 5.0f}, 1.0f, 0.0f, "TECH_HUB",
         "M06_Pt02 / pt_BackAtElevatorWithHackTool.on_entered"},
