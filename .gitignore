@@ -1,0 +1,21 @@
+# What the builds make
+/build/
+/out/
+__pycache__/
+node_modules/
+.wrangler/
+.dev.vars
+
+# Fetched by tools/third_party.py
+/third_party/opus/
+/third_party/rnnoise/
+
+# Valve's SDK: each developer gets it from Valve
+/third_party/steamworks/
+
+# Reports from the telemetry edition
+/reports/
+
+# Editors
+.vs/
+.vscode/

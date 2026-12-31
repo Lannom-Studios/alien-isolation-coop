@@ -1,0 +1,44 @@
+name: Something went wrong
+description: A crash, a hang, or something that looked or worked differently for the two of you
+labels: [bug]
+body:
+  - type: input
+    id: build
+    attributes:
+      label: Build
+      description: It is near the top of coop\logs\coop.log. Did you both have the same one?
+      placeholder: "45"
+    validations:
+      required: true
+  - type: dropdown
+    id: versions
+    attributes:
+      label: Your versions of the game
+      options:
+        - Both Steam
+        - Both Epic
+        - One Steam, one Epic
+        - Steam on Linux or Steam Deck (one or both)
+    validations:
+      required: true
+  - type: input
+    id: mission
+    attributes:
+      label: Which mission, and where in it?
+      placeholder: Mission 5, in the hospital, just after the first keycard
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did each of you do, and what did each of you see? Who hosted? Does it happen again when you load the save?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots, clips
+      description: >
+        Please drag the file coop\logs\coop.log from both PCs into this field. It is in the game's folder. If you have
+        started the game again since then, take coop.1.log (the start before the last one) instead.

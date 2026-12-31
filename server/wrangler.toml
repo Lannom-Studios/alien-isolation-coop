@@ -1,0 +1,48 @@
+# The co-op mod's backend (README.md).
+name = "coop-api"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+# A route, so the hostname's DNS record only has to exist: requests end here whatever it points at. Only for the mod's
+# own paths, as every request counts towards the free plan's 100,000 a day. Past those Cloudflare answers itself, or
+# sends them on to where the record points when the route is set to "fail open" (README.md).
+routes = [{ pattern = "aicoop.lannomstudios.com/v1/*", zone_name = "lannomstudios.com" }]
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "GUARD"
+class_name = "Guard"
+
+[[durable_objects.bindings]]
+name = "DESK"
+class_name = "Desk"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room", "Guard", "Desk"]
+
+# Reads the relay's usage when nobody plays (while anybody does, the guard reads it every minute), and deletes what is
+# old.
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+# Cloudflare's relay is free up to 1,000 GB a month, for the whole account (every use of its relay counts). An hour of
+# co-op is about 0.1 GB. No more credentials, and the live ones taken back, past STOP_GB in 32 days or DAY_GB in one; an
+# internet line past LINE_GB in a day or two is turned away; at most MAX_LIVE credentials out at once, about one for each
+# player. README.md has all the limits.
+STOP_GB = "900"
+DAY_GB = "150"
+LINE_GB = "10"
+MAX_LIVE = "1000"
+
+# Secrets, each set with `npx wrangler secret put <name>`:
+#   TURN_KEY_ID          the TURN key's ID, from the dashboard (Realtime, TURN Server)
+#   TURN_KEY_API_TOKEN   that key's API token
+#   ACCOUNT_ID           the Cloudflare account's ID
+#   ANALYTICS_TOKEN      an API token with only "Account Analytics: Read"; without it no credentials are handed out
+#   ADMIN_KEY            for fetching reports: any long random text (32 characters or more)

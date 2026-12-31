@@ -1,0 +1,16 @@
+{
+  "name": "coop-api",
+  "private": true,
+  "description": "The Alien: Isolation co-op mod's backend on Cloudflare Workers: rooms by code, and credentials for Cloudflare's TURN relay",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261009.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.149.0"
+  }
+}

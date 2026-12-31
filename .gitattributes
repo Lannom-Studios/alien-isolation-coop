@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.recipe binary
+*.src binary
+*.jpg binary
+third_party/** linguist-vendored
+src/world/world_beats.h linguist-generated
+src/world/world_follow.h linguist-generated
+src/world/pickup_table.h linguist-generated
+src/audio/vox_table.h linguist-generated
+src/core/addr_epic.h linguist-generated
+src/menu/menu_font.h linguist-generated

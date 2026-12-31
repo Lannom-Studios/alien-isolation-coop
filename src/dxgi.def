@@ -1,0 +1,6 @@
+; The relay build's proxy exports (proxy.h). AI.exe imports these from dxgi; we forward them to the real System32\dxgi.dll.
+LIBRARY dxgi
+EXPORTS
+    CreateDXGIFactory
+    CreateDXGIFactory1
+    CreateDXGIFactory2
