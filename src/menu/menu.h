@@ -1,5 +1,6 @@
 #pragma once
-// The Multiplayer item in the game's main menu, with its two pages, Host game and Join game.
+// The Multiplayer item in the game's main menu, with its two pages, Host game and Join game, and a switch for games
+// that this player hosts: whether the enemies hear the voice chat.
 //
 // The front end is a Scaleform (ActionScript 3) movie, NEWFRONTENDMENU.GFX, which builds its own menu items. After each
 // load of the movie this module adds its items to it with the engine's own Scaleform calls. The host gets a lobby code,
@@ -48,6 +49,7 @@ static tFeMovieLoaded oFeMovieLoaded = nullptr;
 #define MP_PAGE 0x10000 // the ids of the mod's pages: the engine ignores ids from 300 on (VA 0x805320)
 #define MP_PAGE_HOST 0x10001
 #define MP_PAGE_JOIN 0x10002
+#define MP_ITEM_HEAR 0x10003 // not a page: the switch below them
 static volatile int g_menuPage = 0; // the last page the movie reported (fe_on_page_changed)
 static volatile long g_mpAttractSwallowed = 0;
 static void MpPageEvent(int prev, int id); // a page was entered (defined below)
@@ -240,6 +242,7 @@ static inline bool GIsObj(const GVal& v)
 {
     return (v.type & 0x40) && ((v.type & 0x8F) == 8 || (v.type & 0x8F) == 9 || (v.type & 0x8F) == 10) && v.iface;
 }
+static bool MpAddHear(GameBase base, void* movie, const GVal& page); // adds the switch (defined below)
 static int MpInject(void* menu) // 1: added, 2: already there, negative: the step it stopped at (times 100: a fault)
 {
     GameBase base = GameHere();
@@ -292,6 +295,7 @@ static int MpInject(void* menu) // 1: added, 2: already there, negative: the ste
         step = -10;
         if (!GCall(mpPage, "addItem", &join, 1, &res)) goto out;
         GFree(base, &res);
+        MpAddHear(base, movie, mpPage); // the lobby works without it, too
         {
             GVal args[2] = {mp, GInt(1)};
             step = -11;
@@ -592,11 +596,11 @@ static bool MpStepper(GameBase base, void* movie, const MpRowSpec& row, const Mp
     GFree(base, &items);
     return ok;
 }
-static bool MpCheckBox(GameBase base, void* movie, const MpRowSpec& row, GVal* item) // a "< Yes >" / "< Not yet >" row
+static bool MpCheckBox(GameBase base, void* movie, const MpRowSpec& row, GVal* item) // a "< On >" / "< Off >" row
 {
     GVal labels{};
-    bool ok = GNewArray(base, movie, &labels) && GArrayPush(base, labels, GStr("Yes")) &&
-              GArrayPush(base, labels, GStr("Not yet")); // the item's own values: true, false
+    bool ok = GNewArray(base, movie, &labels) && GArrayPush(base, labels, GStr("On")) &&
+              GArrayPush(base, labels, GStr("Off")); // for its values true and false (the game shows its own words)
     if (ok)
     {
         GVal a[3] = {GStr(row.text), GBool(true), labels};
@@ -635,6 +639,29 @@ static bool MpAddItem(GameBase base, void* movie, const GVal& page, int id, cons
         GFree(base, &res);
     }
     GFree(base, &item);
+    return ok;
+}
+// The switch on the Multiplayer page. It only sets what the main loop keeps (voice.h), and nothing else changes it, so
+// the movie gets it once.
+static int g_mpHearShown = -1; // the option that the movie has (UI thread only): 0 on, 1 off
+static volatile long g_mpWantHear = -1; // what the player has set, for the main loop (-1: nothing)
+static bool MpAddHear(GameBase base, void* movie, const GVal& page)
+{
+    static const char* const t[2][2] = {
+        {"On", "In games you host, enemies hear you both talk, about as far as running. Whispers carry less far."},
+        {"Off", "In games you host, only the two of you hear your voices."}};
+    static MpOptSet o;
+    MpRowSpec row = {};
+    row.kind = MP_STEPPER;
+    strcpy_s(row.text, "Enemies hear voices");
+    row.sel = coopvoice::g_hear ? 0 : 1;
+    for (o.n = 0; o.n < 2; o.n++)
+    {
+        strcpy_s(o.label[o.n], t[o.n][0]);
+        strcpy_s(o.desc[o.n], t[o.n][1]);
+    }
+    const bool ok = MpAddItem(base, movie, page, MP_ITEM_HEAR, row, &o);
+    g_mpHearShown = ok ? row.sel : -1;
     return ok;
 }
 static bool MpSameShape(const MpPageSpec& a, const MpPageSpec& b) // the same rows, apart from their texts and values
@@ -831,6 +858,41 @@ static void MpPoll(void* menu, int p) // what the player did to the rows of the 
     {
         GFree(base, &v);
         GFree(base, &comp);
+        GFree(base, &item);
+        GFree(base, &menuObj);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    LeaveCriticalSection(lock);
+}
+static void MpPollHear(void* menu) // the switch on the Multiplayer page, while that page is up (UI thread)
+{
+    GameBase base;
+    void* movie;
+    GVal* root;
+    CRITICAL_SECTION* lock;
+    GVal menuObj{}, item{}, v{}, a = GInt(MP_ITEM_HEAR);
+    if (g_mpHearShown < 0 || !MpUiBegin(menu, base, movie, root, lock)) return;
+    __try
+    {
+        if (GGet(*root, "menu", &menuObj) && menuObj.iface && GCall(menuObj, "getItemFromId", &a, 1, &item) &&
+            GIsObj(item) && GGet(item, "selectedIndex", &v))
+        {
+            const int now = GIntOf(v, g_mpHearShown);
+            if (now != g_mpHearShown)
+            {
+                g_mpHearShown = now;
+                InterlockedExchange(&g_mpWantHear, now);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    __try
+    {
+        GFree(base, &v);
         GFree(base, &item);
         GFree(base, &menuObj);
     }
@@ -1079,10 +1141,13 @@ static void __fastcall hFeTick(void* menu, void* edx, float dt)
     const int p = g_menuPage == MP_PAGE_HOST ? 0 : g_menuPage == MP_PAGE_JOIN ? 1 : -1;
     {
         static DWORD s_poll = 0;
-        if (p >= 0 && g_mpShownOk[p] && now - s_poll >= 60)
+        if (((p >= 0 && g_mpShownOk[p]) || g_menuPage == MP_PAGE) && now - s_poll >= 60)
         {
             s_poll = now;
-            MpPoll(menu, p);
+            if (p < 0)
+                MpPollHear(menu);
+            else
+                MpPoll(menu, p);
         }
     }
     {
@@ -1510,7 +1575,7 @@ static void MpLobbyStatus(MpPageSpec& p, const cooplobby::Member* other)
                               : "Invite a friend, or let them find this lobby under Join game.",
             micSays);
     else if (!g_meReady)
-        MpSay(p, "Set Ready to Yes when you want to start.", micSays);
+        MpSay(p, "Set Ready to On when you want to start.", micSays);
     else
     {
         sprintf_s(t, "Waiting for %s to be ready.", who);
@@ -1524,7 +1589,8 @@ static const char* MpMicText()
     char t[300];
     const int mic = coopvoice::g_mic;
     const bool on = coopvoice::MicOn();
-    strcpy_s(t, coopvoice::MicText(on, mic)); // a copy: the microphone's thread may change g_mic at any time
+    // a copy: the microphone's thread may change g_mic at any time
+    strcpy_s(t, coopvoice::MicText(on, mic, cooplobby::g_hear));
     if (g_keysOk && coopvoice::g_key && (!on || mic <= coopvoice::MIC_WORKS))
     {
         const size_t n = strlen(t);
@@ -1881,6 +1947,15 @@ static void MpHandle()
     {
         MpPressed((int)act);
         did = true;
+    }
+    {
+        const long v = InterlockedExchange(&g_mpWantHear, -1);
+        if (v >= 0)
+        {
+            did = true;
+            coopvoice::SetHear(v == 0);
+        }
+        SetHear(coopvoice::g_hear); // the lobby's data: the guest's page says it, too
     }
     {
         const int v = MpTake(SET_READY);

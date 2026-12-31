@@ -109,7 +109,7 @@ static std::string PageText(const char* name, const MpPageSpec& p)
         if (r.kind == MP_STEPPER)
             t += std::string(" < ") + g_mpOpts[r.set].label[r.sel] + " >";
         else if (r.kind == MP_CHECK)
-            t += r.sel ? " < Yes >" : " < Not yet >";
+            t += r.sel ? " < On >" : " < Off >";
     }
     return t;
 }
@@ -147,7 +147,7 @@ int main(int argc, char** argv)
         printf("NO LINK\n");
         return 3;
     }
-    bool sent = false;
+    bool sent = false, hear = true;
     long ver = -1;
     DWORD pumped = 0, looked = 0, described = 0;
     std::string host, join;
@@ -197,6 +197,8 @@ int main(int argc, char** argv)
             cooplobby::SetDiff(atoi(rest.c_str()));
         else if (word == "save")
             cooplobby::SetSave(atoi(rest.c_str()));
+        else if (word == "hear")
+            coopvoice::g_hear = rest == "1";
         else if (word == "playing")
         {
             g_mpPartnerPlaying = !rest.empty();
@@ -215,6 +217,11 @@ int main(int argc, char** argv)
             printf("HEARD %s\n", b);
         }
         MpHandle(); // As the main loop does it (coop.cpp)
+        if (cooplobby::g_hear != hear)
+        {
+            hear = cooplobby::g_hear;
+            printf("HEAR %d\n", hear);
+        }
         if (now - pumped > 250)
         {
             pumped = now;

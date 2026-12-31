@@ -12,7 +12,7 @@ You're both in the same level, and the Alien hunts both of you. You see each oth
 
 You each need your own copy of the game, from Steam or Epic, and up to 4.5 GB of free space. The GOG version doesn't work yet.
 
-1. Download the newest build from the [releases page](https://github.com/Lannom-Studios/alien-isolation-coop/releases/latest). There are [two editions](#the-two-editions). They play together, so pick either.
+1. Download the newest build from the [releases page](https://github.com/Lannom-Studios/alien-isolation-coop/releases/latest). There are [two editions](#the-two-editions), and they play together. Please take the one with **telemetry** if you can: it sends us the mod's log, so that we can find bugs nobody reports.
 2. Close the game. Unzip the download into a folder and double-click `Install.cmd` in it. Windows warns about files from the internet: choose **More info > Run anyway**. (If there's no such choice, see [Smart App Control](#questions).)
 3. Start the game with the new desktop shortcut, **Alien Isolation Co-op**. It fetches new builds by itself.
 
@@ -27,11 +27,12 @@ The first start takes up to a minute longer, because the mod builds some files f
 1. In the main menu, open **Multiplayer**. One of you chooses **Host game** and gives the other the code.
 2. The other chooses **Join game** and types or pastes the code.
 3. The host picks what you play: a new game, Continue, or any mission from its start.
-4. When you both set **Ready** to Yes, it starts for both.
+4. When you both set **Ready** to On, it starts for both.
 
 Good to know:
 - A new co-op game or a mission replaces the save behind your Continue button, as a new game always does. Finish or back up your own playthrough first. Epic's version keeps its saves in `%LOCALAPPDATA%\The Creative Assembly\Alien Isolation`, and Steam's in `userdata\<a number>\214490\remote` in Steam's own folder.
 - Voice chat works like a voice in the game: close by it's clear, and it fades with distance and walls. Wear headphones. **M** switches your microphone off and on.
+- **Enemies hear you talk, too.** Talking carries about as far as running, shouting as far as a gunshot, and a whisper about 12 metres. While the Alien is in the vents, it doesn't hear you. With loudspeakers instead of headphones, your microphone picks up the voices in the game, and enemies may come for those too. The host can switch all this off in the **Multiplayer** menu.
 - If one of you dies, it's game over for both. The other one watches it happen, then you both go on from your last save. Either of you can save, and it saves for both.
 - On Windows, the game is the normal single-player one when you start it from Steam or Epic as usual.
 

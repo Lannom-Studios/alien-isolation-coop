@@ -11,6 +11,7 @@
 // voice_near, voice_rolloff, voice_far, voice_volume and voice_muffle of coop.ini are read again whenever the file is
 // saved, so they can be tuned while playing.
 #include "partner/partner.h"
+#include "npc/noise.h"
 #include "audio/voice.h"
 #include "audio/mic.h"
 #include "audio/wwvoice.h"
@@ -24,9 +25,10 @@ enum : uint8_t
 struct VoiceMsg
 {
     NetHdr h;
-    uint8_t codec, first;
+    uint8_t codec, first, loud;
     uint16_t seq, bytes, level1000;
-}; // The encoded voice follows. first: a talk begins with it. seq: counts the packets that were sent
+}; // The encoded voice follows. first: a talk begins with it. loud: how loud it is to the enemies (mic.h's Packet).
+// seq: counts the packets that were sent
 #pragma pack(pop)
 static bool g_voiceSteam = false; // coop.ini voice_mic = steam: this player's voice comes from Steam's recording
 static coopmic::VoiceIn g_voiceIn; // Turns the partner's packets back into sound
@@ -160,6 +162,7 @@ static void VoiceOnPacket(const unsigned char* p, int n) // A voice packet from 
     InterlockedIncrement(&g_voiceRecv);
     g_voiceRecvMs = GetTickCount();
     coopvoice::g_remoteLevel = m.level1000 / 1000.0f;
+    NoiseSaid(NV_HER, m.loud);
     if (got <= 0) return;
     if (game)
     {
@@ -170,15 +173,17 @@ static void VoiceOnPacket(const unsigned char* p, int n) // A voice packet from 
         coopvoice::PushIncoming(pcm, got);
 }
 static bool g_voiceWith = false; // The other player is there to hear this one (set in VoiceLinkPump)
-static void VoiceSend(uint8_t codec, bool first, const void* data, int bytes, float level)
+static void VoiceSend(uint8_t codec, bool first, const void* data, int bytes, float level, uint8_t loud)
 {
     static uint16_t s_seq = 0;
     static unsigned char pk[sizeof(VoiceMsg) + 1400];
     if (bytes <= 0 || bytes > 1400 || !g_voiceWith) return;
+    NoiseSaid(NV_ME, loud); // What the partner can hear, the enemies can
     VoiceMsg m;
     NetHeader(m.h, NK_VOICE);
     m.codec = codec;
     m.first = first;
+    m.loud = loud;
     m.seq = ++s_seq;
     m.bytes = (uint16_t)bytes;
     m.level1000 = (uint16_t)(level < 1.0f ? level * 1000.0f : 1000.0f);
@@ -188,6 +193,23 @@ static void VoiceSend(uint8_t codec, bool first, const void* data, int bytes, fl
     if (len > 1200 ? cooplink::SendReliable(pk, len) : cooplink::SendNow(pk, len))
         InterlockedIncrement(&g_voiceSent); // More than 1200 bytes, a burst of Steam's, can't be sent unreliably
 }
+#ifdef COOP_TEST
+// For tests: this player says something that loud (Packet::loud in mic.h), in packets that are silent
+extern "C" __declspec(dllexport) volatile long g_coopTestSay = 0;
+static void VoiceTestSay(DWORD now)
+{
+    static const uint8_t kSilence[] = {0xF8, 0xFF, 0xFE}; // 20 ms of it, as Opus packs it
+    static DWORD s_at = 0;
+    static bool s_on = false;
+    const long say = g_coopTestSay;
+    if (say && now - s_at >= 20)
+    {
+        s_at = now;
+        VoiceSend(VC_OPUS, !s_on, kSilence, sizeof(kSilence), 0.09f, (uint8_t)say);
+    }
+    s_on = say != 0;
+}
+#endif
 static void VoiceStatsLine() // Every 30 s, in the lobby too
 {
     if (g_voiceSent || g_voiceRecv || cooplink::HasPeer() || coopmic::g_isOpen)
@@ -264,6 +286,9 @@ static void VoiceLinkPump(bool link)
             }
         }
         const bool open = coopvoice::MicOn() && s_want && MsAge(s_want, now) < 10000;
+#ifdef COOP_TEST
+        VoiceTestSay(now);
+#endif
         if (g_voiceSteam)
         {
             static unsigned char vbuf[2048];
@@ -272,8 +297,9 @@ static void VoiceLinkPump(bool link)
             const int vb = coopvoice::Capture(vbuf, sizeof(vbuf), &level);
             if (vb > 0)
             {
-                if (level > 0.02f) g_mpMeTalkMs = now;
-                VoiceSend(VC_STEAM, false, vbuf, vb, level);
+                const bool talk = level > 0.02f;
+                if (talk) g_mpMeTalkMs = now;
+                VoiceSend(VC_STEAM, false, vbuf, vb, level, talk ? coopmic::Chain::TALK : 0);
             }
         }
         else
@@ -283,12 +309,12 @@ static void VoiceLinkPump(bool link)
             while (coopmic::Take(&k))
                 if (open)
                 {
-                    if (k.level > 0.01f) g_mpMeTalkMs = now;
-                    VoiceSend(VC_OPUS, k.first, k.data, k.bytes, k.level);
+                    if (k.level > coopmic::HEARD) g_mpMeTalkMs = now;
+                    VoiceSend(VC_OPUS, k.first, k.data, k.bytes, k.level, k.loud);
                 }
         }
     }
-    if (now - g_voiceRecvMs < 300 && coopvoice::g_remoteLevel > 0.01f) g_mpPartnerTalkMs = now;
+    if (now - g_voiceRecvMs < 300 && coopvoice::g_remoteLevel > coopmic::HEARD) g_mpPartnerTalkMs = now;
     // The mixer: the partner's voice waits for a cushion first, then each pass plays what has come in.
     if (coopvoice::g_jlen == 0 && coopvoice::PlaybackIdle()) coopvoice::g_jprimed = false;
     // The end of a talk is played after 150 ms without a packet: it doesn't wait for the next talk

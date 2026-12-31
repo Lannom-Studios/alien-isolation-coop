@@ -18,9 +18,14 @@ DIFFERS = "src/core/telemetry.h"  # the one file in which the branches differ
 PAGE = "https://github.com/Lannom-Studios/alien-isolation-coop"
 HOW = """
 
-**To install:** download `alien-isolation-coop-{build}.zip`, unzip it into a folder and run `Install.cmd` in it. The other file, \
-`alien-isolation-coop-{build}-telemetry.zip`, is the same mod, but it can send us its log by itself ([the two editions]({page}#the-two-editions)). \
-From build 45 on, the co-op shortcut fetches new builds by itself."""
+**To install:** download one of the two files below, unzip it into a folder and run `Install.cmd` in it.
+
+- `alien-isolation-coop-{build}-telemetry.zip` helps us most. It sends us the mod's log while you play, so that we can find bugs nobody \
+reports. The installer asks you first.
+- `alien-isolation-coop-{build}.zip` is the same mod and sends nothing.
+
+The two play together ([more about them]({page}#the-two-editions)). If you have build 45 or newer, just start the game with the co-op \
+shortcut: it fetches this build by itself."""
 os.chdir(ROOT)
 
 

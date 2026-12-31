@@ -748,7 +748,7 @@ static void Same() // Checks that the open page shows what it is meant to show
     {
         const MpRowSpec& w = s.rows[r];
         const std::string v = w.kind == MP_STEPPER ? g_mpOpts[w.set].label[w.sel]
-                              : w.kind == MP_CHECK ? w.sel ? "Yes" : "Not yet"
+                              : w.kind == MP_CHECK ? w.sel ? "On" : "Off"
                               : w.kind == MP_TEXT  ? ""
                                                    : w.value;
         CHECK(NameNow(r) == w.text && ValueNow(r) == v, "row %d shows \"%s\" \"%s\", not \"%s\" \"%s\"", r,
@@ -849,6 +849,16 @@ static void Play()
     Pass(60);
     CHECK(g_menuPage == MP_PAGE && NameNow(0) == "Host game" && NameNow(1) == "Join game", "MULTIPLAYER has %s, %s",
         NameNow(0).c_str(), NameNow(1).c_str());
+    // Below them is a switch: whether the enemies hear the voice chat. It is on until the player turns it off.
+    for (const bool on : {false, true})
+    {
+        const bool was = coopvoice::g_hear && g_hear && ValueNow(Row("Enemies hear voices")) == "On";
+        Press("Enemies hear voices");
+        Pass(10);
+        CHECK(was == !on && coopvoice::g_hear == on && g_hear == on && g_myHear == on &&
+                  ValueNow(Row("Enemies hear voices")) == (on ? "On" : "Off"),
+            "the enemies' switch: %d, it shows %s", coopvoice::g_hear, ValueNow(Row("Enemies hear voices")).c_str());
+    }
     // Host game opens a lobby by itself. There is no server here, so that fails, and "Open a lobby" tries again.
     Press("Host game");
     Pass(2);
@@ -964,7 +974,7 @@ static void Play()
     CHECK(coopvoice::MicOn(), "it doesn't come on again");
     Press("Ready");
     Pass(10);
-    CHECK(g_meReady && ValueNow(Row("Ready")) == "Yes", "ready: %d, it shows %s", g_meReady,
+    CHECK(g_meReady && ValueNow(Row("Ready")) == "On", "ready: %d, it shows %s", g_meReady,
         ValueNow(Row("Ready")).c_str());
     g_members[0].ready = true;
     Pass(10);
@@ -1379,6 +1389,11 @@ static void Pages(const char* texts)
     Press("Multiplayer");
     Pass(60);
     PrintPage("Multiplayer");
+    for (const char* what : {"Multiplayer: the enemies don't hear", "Multiplayer: the enemies hear"})
+    {
+        Press("Enemies hear voices");
+        PrintPage(what);
+    }
     Press("Host game");
     Pass(2);
     coopcloud::LeaveRoom();

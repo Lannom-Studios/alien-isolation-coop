@@ -1,5 +1,12 @@
 # Changes
 
+## Build 46
+
+- **Enemies hear your voice chat.** The Alien, androids and people notice it when either of you talks, and come looking. Talking carries about as far as running, shouting as far as a gunshot, and a whisper about 12 metres. While the Alien is in the vents, it doesn't hear you. The host can switch all this off in the **Multiplayer** menu.
+- Please wear headphones. With loudspeakers, your microphone picks up the voices in the game, and enemies may come for those too.
+
+Both of you need this build to play together. The co-op shortcut fetches it when you start the game.
+
 ## Build 45
 
 The first public build.

@@ -37,7 +37,9 @@ enum Mic
 };
 inline volatile int g_mic = MIC_WAIT;
 inline volatile bool g_micOn = true; // The player's own switch
-inline wchar_t g_micFile[MAX_PATH * 2] = L""; // coop\coop_mic.txt: keeps the switch for the next start ("on" or "off")
+inline volatile bool g_hear = true; // The enemies hear both players' voices in the games that this player hosts
+// coop\coop_mic.txt keeps the two switches for the next start: a line "on" or "off" for each
+inline wchar_t g_micFile[MAX_PATH * 2] = L"";
 inline char g_micNames[2][200] = {};
 // Which of the two is the microphone's name in Windows (UTF-8, empty if it isn't known)
 inline volatile long g_micName = 0;
@@ -45,33 +47,46 @@ inline bool MicOn()
 {
     return g_micOn;
 }
-// At the start: the switch as the player left it. on: how it is if it was never touched
+// At the start: the switches as the player left them. on: how the microphone's is if it was never touched
 inline void MicFile(const wchar_t* file, bool on)
 {
     wcsncpy_s(g_micFile, file, _TRUNCATE);
     g_micOn = on;
+    g_hear = true;
     FILE* f = nullptr;
     char v[8] = "";
     if (!_wfopen_s(&f, g_micFile, L"r") && f)
     {
         if (fgets(v, sizeof(v), f)) g_micOn = _strnicmp(v, "off", 3) != 0;
+        if (fgets(v, sizeof(v), f)) g_hear = _strnicmp(v, "off", 3) != 0;
         fclose(f);
     }
+}
+inline void MicKeep() // Writes the switches to the file
+{
+    FILE* f = nullptr;
+    if (!g_micFile[0]) return;
+    if (!_wfopen_s(&f, g_micFile, L"w") && f)
+    {
+        fprintf(f, "%s\n%s\n", g_micOn ? "on" : "off", g_hear ? "on" : "off");
+        fclose(f);
+    }
+    else
+        printf("[voice] !! that can't be kept for the next start (coop\\coop_mic.txt can't be written)\n");
 }
 inline void SetMicOn(bool on)
 {
     if (g_micOn == on) return;
     g_micOn = on;
     printf("[voice] your microphone is %s\n", on ? "on" : "off");
-    FILE* f = nullptr;
-    if (!g_micFile[0]) return;
-    if (!_wfopen_s(&f, g_micFile, L"w") && f)
-    {
-        fputs(on ? "on\n" : "off\n", f);
-        fclose(f);
-    }
-    else
-        printf("[voice] !! that can't be kept for the next start (coop\\coop_mic.txt can't be written)\n");
+    MicKeep();
+}
+inline void SetHear(bool on)
+{
+    if (g_hear == on) return;
+    g_hear = on;
+    printf("[voice] in the games you host, the enemies %s your voices\n", on ? "hear" : "don't hear");
+    MicKeep();
 }
 // The key that switches the microphone, in the menu and in the game (coop.ini voice_key). menu.h counts how often it is
 // pressed, voicelink.h acts on it.
@@ -168,9 +183,10 @@ inline const char* MicCode() // For the other player's page: at most 7 letters (
     static const char* const c[] = {"wait", "ok", "silent", "none", "blocked", "broken"};
     return g_micOn ? c[g_mic] : "off";
 }
-// The line under the menu about the Microphone row (%s: the microphone's name)
-inline const char* MicText(bool on, int mic)
+// The line under the menu about the Microphone row (%s: the microphone's name). hear: the enemies hear it too
+inline const char* MicText(bool on, int mic, bool hear)
 {
+    if (on && mic == MIC_WORKS && hear) return "%s works: your friend and the enemies hear you.";
     static const char* const t[] = {"%s: say something to see if it works.", "%s works: your friend can hear you.",
         "Only silence comes from %s. Is it muted, or the wrong one?",
         "Windows finds no microphone. Plug one in, or turn it on in Windows' sound settings.",
