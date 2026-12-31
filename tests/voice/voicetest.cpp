@@ -157,7 +157,7 @@ struct Result
     int packets = 0, talks = 0, burst = 0;
     size_t bytes = 0;
     long lost = 0, rebuilt = 0;
-    double cpu = 0, gain = 0, level = 0;
+    double cpu = 0, gain = 0, level = 0, loud = 0; // loud: how loud the talk is to the game's enemies, on average
     bool order = true;
 };
 // The work of this thread alone, in processor cycles, and how many cycles make a second. Other programs that run beside
@@ -210,6 +210,7 @@ static Result Go(const std::vector<float>& sp, int rate, double gainDb, Noise no
     std::vector<float> block;
     size_t at = 0;
     double ticks = 0;
+    int louds = 0;
     static short pcm[VoiceIn::MOST];
     int dropRun = 0;
     while (at < sp.size())
@@ -231,6 +232,8 @@ static Result Go(const std::vector<float>& sp, int rate, double gainDb, Noise no
             const long where = done - (k - 1 - i);
             r.packets++;
             r.bytes += p[i].bytes;
+            r.loud += p[i].loud;
+            louds += p[i].loud > 0;
             seq++;
             const auto came = [&](long w) {
                 if (w >= 0 && w < (long)frames) r.sent[w] = true;
@@ -259,6 +262,7 @@ static Result Go(const std::vector<float>& sp, int rate, double gainDb, Noise no
     r.rebuilt = in.rebuilt;
     r.gain = c.gainDb;
     r.level = c.levelDb;
+    if (louds) r.loud /= louds;
     for (auto* d : in.dec)
         if (d) opus_decoder_destroy(d);
     return r;
@@ -435,6 +439,23 @@ static Person Deep(const Person& v)
     Measure(w);
     return w;
 }
+// Screams of 1.5 s: high, rough and without words, so that RNNoise isn't sure of a voice in all of them. rough: how much
+// of it is noise.
+static Person Scream(float rough)
+{
+    Person w;
+    w.name = "a scream";
+    double turn[10] = {};
+    for (int i = 0; i < 48000 * 2; i++)
+    {
+        const double t = i / 48000.0, f = 700 + 500 * (std::min)(t / 0.3, 1.0) + 60 * sin(44 * t);
+        double v = 0;
+        for (int h = 1; h <= 10; h++) v += sin(turn[h - 1] += 6.2832 * f * h / 48000) / h;
+        w.x.push_back(t < 1.5 ? (float)(v * (1 - rough)) + Rnd() * 1.7f * rough : 0.0f);
+    }
+    Measure(w);
+    return w;
+}
 struct Room
 {
     Chain c;
@@ -461,10 +482,11 @@ struct Room
     }
     struct Out
     {
-        double part = 100, gap = 0, first = -99, last = -99;
+        double part = 100, gap = 0, first = -99, last = -99, loud = 0;
     };
     // The person talks for secs seconds at db dBFS. part: how much of the talk goes out, in %. gap: the longest piece
     // of it that doesn't, in s. first, last: how loud it goes out in the first and in the last 5 s, in dBFS.
+    // loud: how loud it is to the game's enemies, on average (Chain::Loud).
     // cut: a microphone with a gate of its own, which leaves zeros between the words. It says how slowly that gate
     // shuts.
     Out Talk(Person& w, double db, double secs, double noise = -87, float cut = 0)
@@ -472,8 +494,8 @@ struct Room
         const float g = (float)pow(10, (db - w.rms) / 20), room = (float)pow(10, noise / 20) * 1.732f;
         const int n = (int)(secs * 100);
         std::vector<bool> loud(n), sent(n, false);
-        double lev[2] = {};
-        int ln[2] = {};
+        double lev[2] = {}, said = 0;
+        int ln[2] = {}, louds = 0;
         float x[480], env = 0;
         Packet p;
         for (int k = 0; k < n; k++)
@@ -491,6 +513,8 @@ struct Room
             while (Take(&p))
             {
                 m++;
+                said += p.loud;
+                louds += p.loud > 0;
                 const int f = k < 500 ? 0 : k >= n - 500 ? 1 : -1;
                 if (loud[k] && f >= 0)
                 {
@@ -516,6 +540,7 @@ struct Room
                     o.gap = (std::max)(o.gap, ++run * 0.01);
             }
         o.part = all ? 100.0 * got / all : 100.0;
+        o.loud = louds ? said / louds : 0;
         if (ln[0]) o.first = Db(sqrt(lev[0] / ln[0]));
         if (ln[1]) o.last = Db(sqrt(lev[1] / ln[1]));
         return o;
@@ -646,6 +671,7 @@ static int ChainTest(const std::string& dir, const std::string& outDir, int part
                     const Score m = Mark(r, s, FRAME);
                     sprintf_s(t, "a whisper at %.0f dBFS, a fan %.0f dB under it", s.rms, under);
                     say(t, r, m, m.heard > 90 && m.level > -30, under == 40.0 ? "whisper" : nullptr);
+                    CHECK(r.loud >= Chain::WHISPER && r.loud < 35, "%-46s the enemies hear it at %.0f%%", "", r.loud);
                 }
             }
         }
@@ -786,6 +812,32 @@ static int ChainTest(const std::string& dir, const std::string& outDir, int part
                 CHECK(w.part >= 95 && w.gap <= 1.0 && w.first > -58 && w.last > -38,
                     "%s: heard %.0f%%, the longest gap %.1f s, %.0f dBFS at first, %.0f after 20 s", q.what, w.part,
                     w.gap, w.first, w.last);
+            }
+            for (int i = 0; i < 3; i++)
+            { // What the enemies hear of it: talk, soft talk, a shout, and a microphone that is turned down
+                Person& me = who[i];
+                r.Fresh();
+                me.pos = Place(me, 2 + i);
+                const double a = r.Talk(me, -27, 25, -80).loud, b = r.Talk(me, -41, 8, -80).loud,
+                             c = r.Talk(me, -27, 8, -80).loud, d = r.Talk(me, -13, 6, -80).loud;
+                r.Talk(me, -27, 20, -80);
+                const double e = r.Talk(me, -37, 120, -80).loud;
+                r.Talk(me, -27, 20, -80);
+                r.Talk(me, -55, 100, -108);
+                const double f = r.Talk(me, -55, 10, -108).loud;
+                for (const float rough : {0.1f, 0.5f, 0.8f})
+                { // Whatever RNNoise takes a scream for: it isn't a whisper
+                    Person s = Scream(rough);
+                    r.Fresh();
+                    r.Talk(me, -27, 25, -80);
+                    const auto o = r.Talk(s, -13, 4, -80);
+                    CHECK(!(o.loud < 55),
+                        "%s screams (%.0f%% noise): %.0f%% of it goes out, to the enemies %.0f%%, without a voice for %d ms",
+                        me.name, rough * 100, o.part, o.loud, r.c.unvoiced * 10);
+                }
+                CHECK(a > 50 && a < 70 && b < 40 && c > 50 && c < 70 && d > 80 && e < 48 && f > 50 && f < 70,
+                    "%s to the enemies: talk %.0f%%, 14 dB softer %.0f%%, talk %.0f%%, 14 dB louder %.0f%%, two minutes 10 dB softer %.0f%%, the microphone turned down %.0f%%",
+                    me.name, a, b, c, d, e, f);
             }
             Person& me = who[1];
             const auto start = [&](int i) {

@@ -29,6 +29,7 @@ enum
     RING = 64,
     HOLES = 5
 };
+static constexpr float HEARD = 0.01f; // From this level on (RMS) a packet has talk in it, and not only its edges
 
 // ---- the packets: the microphone's thread writes them, the main loop takes them ----
 struct Packet
@@ -37,8 +38,9 @@ struct Packet
     float level;
     uint16_t bytes;
     bool first;
+    uint8_t loud;
     uint8_t data[DATA_MAX];
-}; // 20 ms of sound. first: a talk begins with it
+}; // 20 ms of sound. first: a talk begins with it. loud: what the game's enemies hear of it (Chain::Loud), 0: nothing
 static Packet g_ring[RING];
 static volatile long g_w = 0, g_r = 0, g_full = 0, g_stale = 0;
 // Main loop: the next packet. One that waited for more than 0.4 s, because the loop stood still, is left out: old talk
@@ -173,6 +175,11 @@ struct Chain
     // The current second: its quietest moment (lowest), its steps of 10 ms so far (part), and those of them with talk
     // far below the usual level (faint). hushed: how many seconds with such talk had a quieter room, in a row.
     int part = 0, faint = 0, hushed = 0;
+    // For Loud(). usual: like own, but it goes down ten times slower, so that soft talk doesn't soon count as usual.
+    // turned: the microphone was turned down, and usual follows own for that many more steps of talk.
+    // now: like talk, but it begins anew with each opening of the gate (saidN: the steps of 10 ms since then).
+    float usual = 0.0f, now = 0.0f;
+    int turned = 0, saidN = 0;
     // For the log, the menu's pages and the tests
     volatile float speech = 0.0f, peak = 0.0f, levelDb = -100.0f;
     volatile long talks = 0, voiced = 0, packets = 0;
@@ -181,6 +188,13 @@ struct Chain
     // How sure RNNoise has to be of speech (a probability), and how far the power has to be above the room's for the
     // gate to open (6 dB) and to stay open (2 dB)
     static constexpr float SURE = 0.65f, LIKELY = 0.35f, OVER_OPEN = 4.0f, OVER_KEEP = 1.6f;
+    // How loud the talk is to the game's enemies, in percent of a gunshot (npc/noise.h)
+    enum
+    {
+        WHISPER = 25,
+        TALK = 60,
+        SHOUT = 100
+    };
 
     bool Begin()
     {
@@ -203,6 +217,19 @@ struct Chain
         enc = nullptr;
     }
     void Forget() { spoken = talk = own = told = quiet = odd = 0.0f; } // This player's level is learned anew
+    // A whisper has no voice in it and is quieter than talk: RNNoise doesn't take every scream for a voice either.
+    // Anything else is compared with how loud this player usually talks, because what a microphone gives says nothing
+    // by itself: up to 4 dB below that and 5 dB above it is talk, 12 dB below it is as quiet as a whisper, and 12 dB
+    // above it is a shout.
+    int Loud() const
+    {
+        if (unvoiced > 30 && (told < 2.0f || now < usual)) return WHISPER;
+        if (told < 2.0f || usual <= 0.0f) return TALK;
+        const float db = 10.0f * log10f(now / usual + 1e-6f);
+        if (db < -4.0f) return db < -12.0f ? WHISPER : TALK + (int)((db + 4.0f) * (TALK - WHISPER) / 8.0f);
+        if (db > 5.0f) return db > 12.0f ? SHOUT : TALK + (int)((db - 5.0f) * (SHOUT - TALK) / 7.0f);
+        return TALK;
+    }
     // Begins with a device that has just been opened. If it is the same one again, what is known of the player's level
     // stays. But if the last talk was far below that level, and the room is quieter too or has no sound to judge by
     // (-73 dBFS), it may have been the player's own talk: then the level is learned anew.
@@ -305,7 +332,11 @@ struct Chain
             if (faint > 9)
             {
                 hushed = lowest < quiet * 0.25f ? hushed + 1 : 0;
-                if (hushed > 1) own *= powf(lowest / quiet, faint * 0.0025f);
+                if (hushed > 1)
+                {
+                    own *= powf(lowest / quiet, faint * 0.0025f);
+                    turned = 8000;
+                }
             }
             part = faint = 0;
             lowest = 1.0f;
@@ -314,6 +345,7 @@ struct Chain
         {
             open = true;
             hang = HANG;
+            saidN = 0;
             talks = talks + 1;
         }
         else if (open)
@@ -340,6 +372,8 @@ struct Chain
             spoken += 0.01f;
             // An average at first, then that of about the last half second
             talk += (e - talk) * (spoken < 0.5f ? 0.01f / spoken : 0.02f);
+            saidN++;
+            now += (e - now) * (saidN < 50 ? 1.0f / saidN : 0.02f);
             const bool said = unvoiced <= 30;
             if (said)
             {
@@ -361,6 +395,8 @@ struct Chain
                     odd = 0.0f;
                     if (room > 1e-9f) quiet = quiet > 0.0f && quiet < room ? quiet * 1.0023f : room;
                 } // The room's lowest, 1 dB a second up. Zeros aren't the room: a device's start, or its own gate
+                if (turned) turned--;
+                usual = told < 40.0f || turned || own > usual ? own : usual * 0.99995f;
             }
             levelDb = 10.0f * log10f(talk + 1e-10f);
             // Talk that is more than 10 dB below the player's usual level gets the gain of talk 10 dB below it, and so
@@ -433,6 +469,7 @@ struct Chain
         if (n <= 0) return;
         p.at = GetTickCount();
         p.level = sqrtf(e / FRAME);
+        p.loud = p.level > HEARD ? (uint8_t)Loud() : 0;
         p.bytes = (uint16_t)n;
         p.first = first;
         packets = packets + 1;

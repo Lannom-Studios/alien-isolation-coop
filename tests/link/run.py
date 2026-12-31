@@ -479,12 +479,12 @@ def lobby():
     a.do("open host")
     pages.append(
         a.shows(
-            r"host Host game \| > Lobby code  \w{3}-\w{3} \| Ann  \(you\)  Not ready \| Waiting for your friend\.\.\. \| Campaign < New game > \| Difficulty < Medium > \| Microphone < On > \| Ready < Not yet > \| > Leave lobby \| Your friend enters this code under Join game\.$"
+            r"host Host game \| > Lobby code  \w{3}-\w{3} \| Ann  \(you\)  Not ready \| Waiting for your friend\.\.\. \| Campaign < New game > \| Difficulty < Medium > \| Microphone < On > \| Ready < Off > \| > Leave lobby \| Your friend enters this code under Join game\.$"
         )
     )
     code = re.search(r"Lobby code  (\S+)", pages[-1]).group(1)
     a.do("ready 1")
-    a.shows(r"host .*Ann  \(you\)  Ready .*Ready < Yes >.*Your friend enters this code")
+    a.shows(r"host .*Ann  \(you\)  Ready .*Ready < On >.*Your friend enters this code")
     a.do("press Lobby code")
     a.shows(rf"host .*Lobby code  {code}  \(copied\)")
     # nothing is taken from the clipboard by itself; what isn't a code says so; a code can be typed, with its mistakes, or pasted
@@ -511,7 +511,7 @@ def lobby():
     a.do("diff 2")
     pages.append(
         b.shows(
-            rf"join Lobby {code} \| Ann  \(host\)  Ready \| Bob_b_  \(you\)  Not ready \| Campaign  Mission 2 \| Difficulty  As saved \| Microphone < On > \| Ready < Not yet > \| > Leave lobby \| Set Ready to Yes when you want to start\.$"
+            rf"join Lobby {code} \| Ann  \(host\)  Ready \| Bob_b_  \(you\)  Not ready \| Campaign  Mission 2 \| Difficulty  As saved \| Microphone < On > \| Ready < Off > \| > Leave lobby \| Set Ready to On when you want to start\.$"
         )
     )
     pages.append(a.shows(r"host .*\| Bob_b_  Not ready \|.*Difficulty < Hard >.*\| Waiting for Bob_b_ to be ready\.$"))
@@ -522,6 +522,11 @@ def lobby():
     b.shows("join .*Campaign  New game \\| Difficulty  Hard")
     a.do("mode ms:5")
     b.shows("join .*Campaign  Mission 5 \\| Difficulty  Hard")
+    b.do("hear 0")  # whether the enemies hear the voice chat is the host's choice
+    a.do("hear 0")
+    b.says("^HEAR 0")
+    a.do("hear 1")
+    b.says("^HEAR 1")
     a.do("mode cp:MSSV02|Mission 2")  # (ms: a mission from its start)
     for state, word in (("silent", "mic silent"), ("off", "muted"), ("none", "no mic")):
         b.do("mic " + state)
@@ -533,8 +538,8 @@ def lobby():
         a.lines[-3:],
         b.lines[-3:],
     )
-    a.shows("host .*Ready < Not yet >.*Set Ready to Yes")
-    b.shows("join .*Ready < Not yet >")
+    a.shows("host .*Ready < Off >.*Set Ready to On")
+    b.shows("join .*Ready < Off >")
     # the guest's game crashes and comes back: the same seat, and the old start is not started again
     b.kill()
     pages.append(a.shows(r"host .*Bob_b_  Reconnecting\.\.\.", 20))
@@ -567,7 +572,7 @@ def lobby():
     a.says("^START ms:12 2")
     # "Continue" waits for everyone to have a saved game
     time.sleep(1)
-    a.shows("host .*Ready < Not yet >")
+    a.shows("host .*Ready < Off >")
     a.do("mode cont")
     b.do("save 0")
     a.do("ready 1")

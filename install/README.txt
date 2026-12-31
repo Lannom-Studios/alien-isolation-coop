@@ -14,9 +14,11 @@ INSTALL (Windows; the Steam or the Epic version of the game)
 PLAY
   One of you: main menu > Multiplayer > Host game, and give your friend the code on that page.
   The other: Multiplayer > Join game, then type the code or paste it (Ctrl+V).
-  The host chooses what you play: a new game, Continue, or any mission from its start. When both have Ready on Yes, it starts for both.
+  The host chooses what you play: a new game, Continue, or any mission from its start. When both have set Ready to On, it starts for both.
   A new game or a mission replaces your Continue save, as a new game always does.
-  Voice chat uses the microphone that Windows uses for calls. Wear headphones. The M key switches your microphone off and on.
+  Voice chat uses the microphone that Windows uses for calls. The M key switches your microphone off and on.
+  Enemies hear you talk, too. The host can switch that off on the Multiplayer page. Wear headphones: with loudspeakers, your microphone
+  picks up the voices in the game, and enemies may come for those too.
   Started from Steam or Epic as usual, the game is as it always was (on Linux, only without the line in the launch options).
 
 LINUX, STEAM DECK (through Proton)

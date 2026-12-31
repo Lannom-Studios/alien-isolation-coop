@@ -460,6 +460,8 @@ static void MainLoop()
             coopvoice::MicOn() ? "on" : "off");
         if (coopvoice::g_key)
             printf("[voice] the %s key switches it, in the lobby and in the game\n", coopvoice::g_keyName);
+        printf("[voice] in the games you host, the enemies %s your voices (the switch on the Multiplayer page)\n",
+            coopvoice::g_hear ? "hear" : "don't hear");
     }
     const GameBase base = GameHere();
     g_base = base;

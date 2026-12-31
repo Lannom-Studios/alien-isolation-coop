@@ -56,12 +56,14 @@ inline volatile long g_ver = 0; // goes up whenever something that the pages sho
 // coop_mode   "new", "cont", "ms:<mission>" (missions.h) or "cp:<checkpoint name>": what the start launches everywhere
 // coop_diff   "0" to "4": the difficulty of a new game or a mission (easy, medium, hard, nightmare, novice)
 // coop_start  "<tick>": a new value means that everyone launches coop_mode
+// coop_hear   "1" or "0": the enemies hear the voice chat (the host's switch; the guest's page only says so)
 // coop_build  the host's build, so that a different one shows up
 // ready       member data: "1" or "0"
 // mic         member data: the state of the microphone, such as "ok" or "silent" (MicCode in voice.h)
 // save        member data: "1" has a game to continue, "0" has none, "" unknown
 inline char g_mode[112] = "new"; // coop_mode as last read
 inline int g_diff = 1; // coop_diff as last read
+inline bool g_hear = true, g_myHear = true; // coop_hear: as the lobby's host has it; this player's own switch
 inline char g_start[24] = ""; // coop_start as last read
 inline char g_startSeen[24] = ""; // the coop_start that this machine has acted on, or found when it joined
 inline bool g_meReady = false;
@@ -78,7 +80,8 @@ struct RoomSay
     char mic[8];
     char name[64];
     char mode[112];
-}; // what each player tells the other; diff, start and mode are the host's
+    uint8_t hear;
+}; // what each player tells the other; diff, start, mode and hear are the host's
 #pragma pack(pop)
 static_assert(sizeof(RoomSay) <= coopcloud::STATE_MAX, "it goes out in one keepalive");
 inline coopcloud::View g_room = {}; // the room as last looked at
@@ -234,6 +237,7 @@ inline void PublishMe() // sends this player's own data, on entering and wheneve
             s.diff = (uint8_t)g_diff;
             s.start = g_roomStart;
             strcpy_s(s.mode, g_mode);
+            s.hear = g_myHear;
         }
         coopcloud::SetState(&s, sizeof(s));
         return;
@@ -365,6 +369,20 @@ inline void SetDiff(int d)
         PublishMe();
     else
         coopsteam::g_mm->SetLobbyData(g_lobby, "coop_diff", b);
+    InterlockedIncrement(&g_ver);
+}
+inline void SetHear(bool v) // this player's own switch, in every pass. In a lobby it counts while they are its host
+{
+    g_myHear = v;
+    if (g_hear == v || (g_st == St::In && !IsOwner())) return;
+    g_hear = v;
+    if (IsOwner())
+    {
+        if (cooplink::g_cloud)
+            PublishMe();
+        else
+            coopsteam::g_mm->SetLobbyData(g_lobby, "coop_hear", v ? "1" : "0");
+    }
     InterlockedIncrement(&g_ver);
 }
 inline void SetReady(bool r)
@@ -524,9 +542,10 @@ inline void RoomPump(unsigned build) // brings in the room's state and what the 
                 if (s_first || !ok) strcpy_s(g_startSeen, st2); // a start from before this player came doesn't count
                 if (ok)
                 {
-                    if (strcmp(said.mode, g_mode) || said.diff != g_diff) changed = true;
+                    if (strcmp(said.mode, g_mode) || said.diff != g_diff || (said.hear != 0) != g_hear) changed = true;
                     strcpy_s(g_mode, said.mode);
                     g_diff = said.diff;
+                    g_hear = said.hear != 0;
                 }
                 if (strcmp(st2, g_start))
                 {
@@ -581,6 +600,7 @@ inline void Pump(unsigned build) // called a few times a second
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop", "1");
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop_mode", "new");
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop_diff", "1");
+                coopsteam::g_mm->SetLobbyData(g_lobby, "coop_hear", g_myHear ? "1" : "0");
                 g_meReady = false;
                 g_startSeen[0] = 0;
                 PublishMe();
@@ -643,8 +663,10 @@ inline void Pump(unsigned build) // called a few times a second
     if (d < 0 || d > 4) d = 1;
     const char* st = coopsteam::g_mm->GetLobbyData(g_lobby, "coop_start");
     if (!st) st = "";
+    const char* hr = coopsteam::g_mm->GetLobbyData(g_lobby, "coop_hear");
+    const bool hear = !hr || hr[0] != '0';
     bool changed = now.size() != g_members.size() || owner != g_ownerId || strcmp(hb ? hb : "", g_hostBuild) != 0 ||
-                   strcmp(md, g_mode) != 0 || d != g_diff || strcmp(st, g_start) != 0;
+                   strcmp(md, g_mode) != 0 || d != g_diff || strcmp(st, g_start) != 0 || hear != g_hear;
     for (size_t i = 0; !changed && i < now.size(); i++)
         changed = now[i].id != g_members[i].id || strcmp(now[i].name, g_members[i].name) != 0 ||
                   now[i].ready != g_members[i].ready || strcmp(now[i].mic, g_members[i].mic) != 0 ||
@@ -656,6 +678,7 @@ inline void Pump(unsigned build) // called a few times a second
         strncpy_s(g_hostBuild, hb ? hb : "", _TRUNCATE);
         strncpy_s(g_mode, md, _TRUNCATE);
         g_diff = d;
+        g_hear = hear;
         strncpy_s(g_start, st, _TRUNCATE);
         InterlockedIncrement(&g_ver);
     }
