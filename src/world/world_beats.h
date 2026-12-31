@@ -21,7 +21,7 @@ struct WorldBeat
     uint8_t mode;
     const char* what;
 };
-static const WorldBeat kWorldBeats[3236] = {
+static const WorldBeat kWorldBeats[3235] = {
     {0x0004B8BA, 2, "M07_Pt1 / MotionTracker_Pickedup.on_delay_finished"},
     {0x0057E451, 1, "ENVIRONMENT_RnD / MAP_LOBBY_CORRIDOR_1.on_entered"},
     {0x005F97FA, 1, "M09_Pt02 / PlayerTriggerBox_KUH_0180.on_entered"},
@@ -1281,7 +1281,6 @@ static const WorldBeat kWorldBeats[3236] = {
     {0x61A2A6CA, 2, "Hub_Section / RewireSystem_4.on"},
     {0x61B05778, 1, "ENVIRONMENT_MuthrCore / PlayerTriggerBox_18.on_entered"},
     {0x61EA3A0E, 1, "ENVIRONMENT_Comms / PlayerTriggerMap_1_1.on_entered"},
-    {0x620023D2, 1, "M30_Pt01 / Dial_system_1.used_but_not_ready"},
     {0x6216BE1D, 1, "ENVIRONMENT_MuthrCore / PlayerTriggerBox_27.on_entered"},
     {0x627B79E9, 1, "M21_Pt01 / Use_13.used"},
     {0x628CD6E1, 1, "M21_Pt01 / setup.on_entered"},
@@ -2041,6 +2040,7 @@ static const WorldBeat kWorldBeats[3236] = {
     {0x9D2FE3E9, 1, "M04_Pt01 / PlayerTriggerBox_alabama_orbital_shakes.on_entered"},
     {0x9D5152C1, 2, "ENVIRONMENT_HospitalLower / HospLower_1.40B_1.on_entered"},
     {0x9D7A4688, 2, "ENVIRONMENT_TowPlatform / ladder_scalable_1_1.exit_at_the_top"},
+    {0x9D8C0C9C, 2, "M33_Pt01 / LAST_PLAYER_ANIM_TRIGGERED.triggered"},
     {0x9D951D06, 2, "Cutting / SETRTPC_cut_x_1.started"},
     {0x9D959923, 8, "M21_Pt01 / M21_Scene03.animation_finished (own part)"},
     {0x9DAA63CE, 2, "ENVIRONMENT_HospitalLower / HospLower_1.42.on_entered"},
@@ -3118,7 +3118,6 @@ static const WorldBeat kWorldBeats[3236] = {
     {0xF5A27200, 2, "InternalComms_Section / Mini_games_2.vdu_refresh"},
     {0xF5A6886E, 1, "ENVIRONMENT_Airport / PlayerTriggerBox_63.on_entered"},
     {0xF5B1FFC3, 1, "ENVIRONMENT_TowPlatform / MAP_TUNNELS_8.on_entered"},
-    {0xF5BB1F2E, 18, "M30_Pt01 / Dial_system_1.used_and_ready"},
     {0xF5C76001, 18, "M21_Pt01 / A1_M2102_MAR_6394.on_finished"},
     {0xF5D99A00, 8, "ENVIRONMENT_ShoppingCentre / Hab_ShoppingCentre_2_46.set_to_true (own part)"},
     {0xF5EC37EC, 2, "InternalComms_Section / TerminalContent_1.selected"},
@@ -3259,7 +3258,7 @@ static const WorldBeat kWorldBeats[3236] = {
     {0xFFE35D4D, 1, "Processing_Section / A1_T0001_TEX_8193.selected"},
     {0xFFF00B2F, 2, "ENVIRONMENT_RnD_HzdLab / Trigger_1_3.on_entered"},
 };
-static const int kWorldBeatN = 3236;
+static const int kWorldBeatN = 3235;
 // an own part (mode 8) behind something that finished: the beats that can have started that (by node id; same: only the
 // one in its own placement of the prefab): bus.h WbBehindTheirs says whose part it is. 88 rows, by own part.
 struct WorldBehind

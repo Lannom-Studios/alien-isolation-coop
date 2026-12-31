@@ -1,5 +1,21 @@
 # Changes
 
+## Build 48
+
+- **Mission 16:** three places could lock one of you in for good. They're fixed.
+  - On the way back from the satellite dish, the door out of the suit room locked behind whoever came second.
+  - Using the controls at the dish after the call with the Torrens switched off the lift there, the only way down.
+  - The telescope room locked as the message went out, even with one of you in it.
+- **Mission 8:** the door of the small lobby below the transit control stays open. It could lock in a player who had stayed downstairs while the other one used the console.
+- **Mission 18:** you both see the whole last scene now. For one of you, it was cut after five seconds.
+
+If you're stuck right now, both install this build and load an older save:
+
+- In Mission 8, one from before you used the transit console.
+- In Mission 16, one from before the satellite dish was turned. Do the same if the suit room's door ever stays locked: in rare cases, it still can.
+
+Both of you need this build to play together. The co-op shortcut fetches it when you start the game.
+
 ## Build 47
 
 - **The story waits for both of you where it has to.** A cutscene that takes you somewhere else, and the end of a level, only start once you're both there. Whoever is first sees **Waiting for your partner**. If your partner leaves the game, you go on alone.
