@@ -587,6 +587,17 @@ def lobby():
     b.do("save 1")
     b.says("^START cont")
     a.says("^START cont")
+    # they play for a while: from then on the lobby suggests to go on, until the host picks something
+    a.do("mode ms:12")
+    b.shows("join .*Campaign  Mission 12 ")
+    a.do("save 1")
+    a.do("together 1")
+    b.do("together 1")
+    b.shows("join .*Campaign  Continue ")
+    a.do("together 0")
+    b.do("together 0")
+    a.do("mode new")
+    b.shows("join .*Campaign  New game ")
     # the host's game crashes, and they open a lobby again: it is the same one, with the friend in it, and nothing starts by itself
     a.kill()
     b.seen = len(b.lines)
@@ -597,6 +608,13 @@ def lobby():
     pages.append(a.shows(rf"host .*> Lobby code  {code} .*Ann  \(you\) .*Bob_b_  Not ready"))
     again = time.time() - t
     b.shows(r"join .*Ann  \(host\)  Not ready")
+    a.shows("host .*Campaign < New game >")
+    a.do("save 1")
+    a.shows("host .*Campaign < Continue >")
+    b.do("save 0")
+    a.shows("host .*Campaign < New game >")
+    b.do("save 1")
+    b.shows("join .*Campaign  Continue ")
     time.sleep(1)
     assert not [m for m in (a, b) if [l for l in m.lines[m.seen :] if l.startswith("START")]], "started by itself"
     # the host closes it; then a code nobody has; then the guest opens one of their own, and looks at the Join page meanwhile
@@ -620,11 +638,29 @@ def lobby():
     b.shows("join .*That is your own lobby's code: it is for your friend")
     b.do("open host")
     b.do("press Leave lobby")
+    # somebody else, with a saved game of their own: that isn't the one to go on with
+    a.do("open host")
+    own = re.search(r"Lobby code  (\S+)", a.shows(r"host .*> Lobby code  \S+ .*Campaign < Continue >")).group(1)
+    a.do("ready 1")  # (ready to go on, so not for the new game that it becomes)
+    a.shows("host .*Ready < On >")
+    c = Menu("Cyd")
+    c.do("save 1")
+    c.do("open join")
+    c.do("type " + own.replace("-", ""))
+    c.shows("join .*Press Enter to join")
+    c.do("press Join")
+    c.shows(r"join .*Ann  \(host\)  Not ready.*Cyd  \(you\).*Campaign  New game ")
+    c.do("ready 1")
+    a.shows(r"host .*Cyd  Ready .*Ready < Off >.*Set Ready to On")
     time.sleep(1)
-    cut = [l for m in (a, b) for l in m.lines if "!!CUT" in l or "NO ROW" in l]
+    assert not [m for m in (a, c) if [l for l in m.lines[m.seen :] if l.startswith("START")]], "a new game by itself"
+    a.do("ready 1")
+    a.says("^START new")
+    c.says("^START new")
+    cut = [l for m in (a, b, c) for l in m.lines if "!!CUT" in l or "NO ROW" in l]
     assert not cut, cut
-    a.kill()
-    b.kill()
+    for m in (a, b, c):
+        m.kill()
     return f"two menus, a start on both, back in {back:.1f} s after a crash (the host in {again:.1f} s)" + (
         "".join("\n      " + p for p in pages) if VERBOSE else ""
     )
@@ -812,6 +848,52 @@ def flood():
     )
     assert ask("2001:db8:2:2::5")[0] == 200 and fetch("/v1/status")[0] == 200
     return f"refused after {HOUR_ASKS} requests, and only that line"
+
+
+def silent_relay():
+    """The relay forgets an address for good, and says nothing about it: the other way takes over, and a new address is the next spare one. If both are gone, the partner has to hear of the new ones from the server."""
+    old, weeks = dict(strict=1, age=1800), dict(strict=1, uptime=30)
+    cases = [
+        ("both ways of it", dict(cut="4,12"), dict(cut="8"), 900),
+        ("what goes to it", dict(cutout="4"), dict(cutout="10"), 900),
+        ("what comes from it", dict(cutin="4"), dict(cutin="10"), 900),
+        ("both addresses at once", dict(cutall="4"), {}, 7000),
+        ("both in a room half an hour old", dict(cutall="9", **old), old, 5500),
+        ("both on PCs that have been on for 30 days", dict(cutall="9", **weeks), weeks, 5500),
+    ]
+
+    def one(case):
+        name, host, guest, most = case
+        opts = dict(seconds=17, delay=15, jitter=10)
+        a = Player(name + " host", "host", **opts, **host)
+        b = Player(name + " guest", "join", a.code(), **opts, **guest)
+        r = both(a, b)
+        gap = max(int(re.search(r"longest gap (\d+) ms", p.stats())[1]) for p in (a, b))
+        text = "\n".join(a.lines + b.lines)
+        assert gap < most and "sessions 1" in a.stats() and "sessions 1" in b.stats(), (name, gap, r)
+        assert most > 1000 or "PARTNER lost" not in text, (name, text)
+        assert text.count("a second way through the relay is ready") == 2, (name, text)
+        return f"{name}: {gap} ms"
+
+    with ThreadPoolExecutor(len(cases)) as pool:
+        return "the longest silence when it forgets " + ", ".join(pool.map(one, cases))
+
+
+def line_down():
+    """A player's own line is down for a while: the relay has kept both addresses, so the second one is still there after that."""
+
+    def one(secs):
+        a = Player(f"down {secs} host", "host", seconds=20, down=secs)
+        b = Player(f"down {secs} guest", "join", a.code(), seconds=20)
+        both(a, b)
+        gap = max(int(re.search(r"longest gap (\d+) ms", p.stats())[1]) for p in (a, b))
+        text = "\n".join(a.lines)
+        assert "sessions 1" in a.stats() and gap < secs * 1000 + 2500, (secs, gap, text)
+        assert "(the second way)" not in text, (secs, text)
+        return f"{secs} s: silent for {gap} ms"
+
+    with ThreadPoolExecutor(3) as pool:
+        return "down for " + ", ".join(pool.map(one, (5, 6.5, 8)))
 
 
 def relay_restart():
@@ -1585,6 +1667,8 @@ GROUPS = [
         empty_seat,
         long_uptime,
         renewals,
+        silent_relay,
+        line_down,
     ],
     [spending],
 ]

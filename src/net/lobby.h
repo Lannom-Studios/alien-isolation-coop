@@ -33,7 +33,8 @@ struct Member
     char mic[8];
     int save;
     bool away;
-}; // save: 1 has a game to continue, 0 has none, -1 unknown; away: not heard at the moment
+    uint32_t game;
+}; // save: 1 has a game to continue, 0 has none, -1 unknown; away: not heard at the moment; game: g_game over there
 struct Joinable
 {
     unsigned long long friendId, lobbyId;
@@ -61,6 +62,7 @@ inline volatile long g_ver = 0; // goes up whenever something that the pages sho
 // ready       member data: "1" or "0"
 // mic         member data: the state of the microphone, such as "ok" or "silent" (MicCode in voice.h)
 // save        member data: "1" has a game to continue, "0" has none, "" unknown
+// game        member data: the number of the last game that this player played with somebody (g_game)
 inline char g_mode[112] = "new"; // coop_mode as last read
 inline int g_diff = 1; // coop_diff as last read
 inline bool g_hear = true, g_myHear = true; // coop_hear: as the lobby's host has it; this player's own switch
@@ -69,6 +71,11 @@ inline char g_startSeen[24] = ""; // the coop_start that this machine has acted 
 inline bool g_meReady = false;
 inline char g_myMic[8] = "";
 inline int g_mySave = -1; // 1: this machine has a game to continue (the menu's CONTINUE item is on), -1: unknown
+// The last game that this player played with somebody: a random number, the same for both of them, kept in a file. 0:
+// none yet.
+inline uint32_t g_game = 0;
+inline wchar_t g_gameFile[MAX_PATH] = L"";
+inline bool g_chosen = false; // the host has picked the campaign choice, and the two haven't played since
 
 // ---- the room: its two players are number 1 (the host) and 2 (the guest) here ----
 #pragma pack(push, 1)
@@ -81,6 +88,7 @@ struct RoomSay
     char name[64];
     char mode[112];
     uint8_t hear;
+    uint32_t game;
 }; // what each player tells the other; diff, start, mode and hear are the host's
 #pragma pack(pop)
 static_assert(sizeof(RoomSay) <= coopcloud::STATE_MAX, "it goes out in one keepalive");
@@ -230,6 +238,7 @@ inline void PublishMe() // sends this player's own data, on entering and wheneve
         s.ver = 1;
         s.ready = g_meReady ? 1 : 0;
         s.save = (int8_t)g_mySave;
+        s.game = g_game;
         strcpy_s(s.mic, g_myMic[0] ? g_myMic : "wait");
         strcpy_s(s.name, g_myName);
         if (g_room.host)
@@ -246,6 +255,9 @@ inline void PublishMe() // sends this player's own data, on entering and wheneve
     coopsteam::g_mm->SetLobbyMemberData(g_lobby, "ready", g_meReady ? "1" : "0");
     coopsteam::g_mm->SetLobbyMemberData(g_lobby, "mic", g_myMic[0] ? g_myMic : "wait");
     coopsteam::g_mm->SetLobbyMemberData(g_lobby, "save", g_mySave < 0 ? "" : g_mySave ? "1" : "0");
+    char g[16];
+    sprintf_s(g, "%u", g_game);
+    coopsteam::g_mm->SetLobbyMemberData(g_lobby, "game", g);
 }
 
 inline void Create()
@@ -330,6 +342,7 @@ inline void Leave()
     g_meReady = false;
     g_start[0] = g_startSeen[0] = 0;
     strcpy_s(g_mode, "new");
+    g_chosen = false;
     g_diff = 1;
     InterlockedIncrement(&g_ver);
 }
@@ -358,6 +371,69 @@ inline void SetMode(const char* mode)
     else
         coopsteam::g_mm->SetLobbyData(g_lobby, "coop_mode", mode);
     InterlockedIncrement(&g_ver);
+}
+inline void Choose(const char* mode) // the host's own pick
+{
+    g_chosen = true;
+    if (!IsOwner() || !strcmp(mode, g_mode)) return;
+    SetMode(mode);
+    printf("[lobby] campaign choice: %s\n", mode);
+}
+inline void SetReady(bool r);
+// Until the host picks something: Continue, if these two have played together before and both have a saved game. A new
+// game would replace it. A host who is ready has said so to the other choice, and so isn't any more.
+inline void Suggest()
+{
+    if (g_chosen || !IsOwner()) return;
+    bool cont = g_game && g_mySave == 1;
+    for (auto& m : g_members)
+        if (!m.me && (m.save == 0 || m.game != g_game)) cont = false;
+    const char* mode = cont ? "cont" : "new";
+    if (!strcmp(mode, g_mode)) return;
+    SetReady(false);
+    SetMode(mode);
+    printf("[lobby] campaign choice: %s (until the host picks one)\n", mode);
+}
+inline void GameFile(const wchar_t* path)
+{
+    wcscpy_s(g_gameFile, path);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"r") || !f) return;
+    if (fscanf_s(f, "%x", &g_game) != 1) g_game = 0;
+    fclose(f);
+}
+inline void KeepGame(uint32_t game)
+{
+    g_game = game;
+    PublishMe();
+    FILE* f = nullptr;
+    if (!g_gameFile[0] || _wfopen_s(&f, g_gameFile, L"w") || !f) return;
+    fprintf(f, "%08X\n", game);
+    fclose(f);
+}
+// yes: the two have been in a level together for a while. Asked in every pass of the main loop.
+inline void Together(bool yes)
+{
+    static bool s_were = false;
+    const Member* other = nullptr;
+    for (auto& m : g_members)
+        if (!m.me && !other) other = &m;
+    if (!yes || g_st != St::In || !other)
+    {
+        s_were = false;
+        return;
+    }
+    if (!IsOwner())
+    {
+        if (other->game && other->game != g_game) KeepGame(other->game);
+        return;
+    }
+    if (s_were) return;
+    s_were = true;
+    g_chosen = false; // what they'll want next is to go on
+    uint32_t n = 0;
+    if (g_game && other->game == g_game) return;
+    if (coopcloud::Random(&n, 4)) KeepGame(n | 1);
 }
 inline void SetDiff(int d)
 {
@@ -476,6 +552,7 @@ inline void RoomPump(unsigned build) // brings in the room's state and what the 
         g_roomStart = 0;
         g_start[0] = g_startSeen[0] = 0;
         strcpy_s(g_mode, "new");
+        g_chosen = false;
         g_diff = 1;
         sprintf_s(g_hostBuild, "%u", build);
         g_copiedAt = 0;
@@ -528,6 +605,7 @@ inline void RoomPump(unsigned build) // brings in the room's state and what the 
             strcpy_s(p.mic, said.mic);
             p.ready = said.ready && !p.away;
             p.save = said.save;
+            p.game = said.game;
             if (!v.host)
             {
                 char st2[24] = "";
@@ -562,7 +640,7 @@ inline void RoomPump(unsigned build) // brings in the room's state and what the 
     {
         const Member &a = now[i], &b = g_members[i];
         changed = a.id != b.id || strcmp(a.name, b.name) || a.ready != b.ready || a.away != b.away ||
-                  strcmp(a.mic, b.mic) || a.save != b.save;
+                  strcmp(a.mic, b.mic) || a.save != b.save || a.game != b.game;
     }
     g_members = now;
     PublishMe();
@@ -578,6 +656,7 @@ inline void Pump(unsigned build) // called a few times a second
     if (cooplink::g_cloud)
     {
         RoomPump(build);
+        Suggest();
         return;
     }
     bool failed = false;
@@ -601,7 +680,7 @@ inline void Pump(unsigned build) // called a few times a second
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop_mode", "new");
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop_diff", "1");
                 coopsteam::g_mm->SetLobbyData(g_lobby, "coop_hear", g_myHear ? "1" : "0");
-                g_meReady = false;
+                g_meReady = g_chosen = false;
                 g_startSeen[0] = 0;
                 PublishMe();
             }
@@ -653,6 +732,8 @@ inline void Pump(unsigned build) // called a few times a second
         strncpy_s(m.mic, mc ? mc : "", _TRUNCATE);
         const char* sv = coopsteam::g_mm->GetLobbyMemberData(g_lobby, sid, "save");
         m.save = (sv && *sv) ? (sv[0] == '1') : -1;
+        const char* gm = coopsteam::g_mm->GetLobbyMemberData(g_lobby, sid, "game");
+        m.game = gm ? strtoul(gm, nullptr, 10) : 0;
         now.push_back(m);
     }
     const char* hb = coopsteam::g_mm->GetLobbyData(g_lobby, "coop_build");
@@ -670,7 +751,7 @@ inline void Pump(unsigned build) // called a few times a second
     for (size_t i = 0; !changed && i < now.size(); i++)
         changed = now[i].id != g_members[i].id || strcmp(now[i].name, g_members[i].name) != 0 ||
                   now[i].ready != g_members[i].ready || strcmp(now[i].mic, g_members[i].mic) != 0 ||
-                  now[i].save != g_members[i].save;
+                  now[i].save != g_members[i].save || now[i].game != g_members[i].game;
     if (changed)
     {
         g_members = now;
@@ -687,6 +768,7 @@ inline void Pump(unsigned build) // called a few times a second
         coopsteam::g_mm->SetLobbyData(g_lobby, "coop_mode", "new");
         coopsteam::g_mm->SetLobbyData(g_lobby, "coop_diff", "1");
     }
+    Suggest();
 }
 inline void RefreshJoinable() // Steam: the friends who are in a lobby; a room: the last one this player was a guest in
 {

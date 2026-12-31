@@ -13,7 +13,7 @@
 //
 // What the game would do, or what nobody can see here:
 //
-//  clip <text> | mic <state> | mode <text> | diff <n> | save <0|1> | say <text> | playing [level]
+//  clip <text> | mic <state> | mode <text> | diff <n> | save <0|1> | say <text> | playing [level] | together <0|1>
 //
 // It prints both pages whenever they change ("PAGE host <title> | <row> | ...", with "> text  value" for a button and
 // "text < option >" for a choice), START <mode> <difficulty> when the game would start, and HEARD <text>.
@@ -142,12 +142,13 @@ int main(int argc, char** argv)
     cooplobby::SetMyName(argv[2]);
     wchar_t room[MAX_PATH];
     MultiByteToWideChar(CP_ACP, 0, argv[3], -1, room, MAX_PATH);
+    cooplobby::GameFile((std::wstring(room) + L".game").c_str());
     if (!cooplink::OpenCloud(argv[1], room))
     {
         printf("NO LINK\n");
         return 3;
     }
-    bool sent = false, hear = true;
+    bool sent = false, hear = true, together = false;
     long ver = -1;
     DWORD pumped = 0, looked = 0, described = 0;
     std::string host, join;
@@ -192,7 +193,9 @@ int main(int argc, char** argv)
                 if (rest == n[i]) coopvoice::g_mic = i;
         }
         else if (word == "mode")
-            cooplobby::SetMode(rest.c_str());
+            cooplobby::Choose(rest.c_str());
+        else if (word == "together")
+            together = rest == "1";
         else if (word == "diff")
             cooplobby::SetDiff(atoi(rest.c_str()));
         else if (word == "save")
@@ -231,6 +234,7 @@ int main(int argc, char** argv)
                 cooplobby::RefreshJoinable();
             }
             cooplobby::Pump(COOP_BUILD);
+            cooplobby::Together(together);
             if (cooplobby::g_st == cooplobby::St::In) cooplobby::SetMic(coopvoice::MicCode());
             if (cooplobby::IsOwner() && cooplobby::CanStart() && !sent)
             {

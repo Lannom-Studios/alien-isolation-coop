@@ -36,14 +36,15 @@ enum NetKind : uint8_t
     NK_DOOR = 29,
     NK_MENACE = 28,
     NK_SPOT = 30,
-    NK_HIDE = 31
+    NK_HIDE = 31,
+    NK_WAIT = 32
 };
 // What the kinds carry: 10 to 13 the characters, 14 and 15 the partner's body and the requests for its scripted
 // animations, 16 the game's own request and event bus, 17 the NPCs' weapons, 18 the partner's voice, 19 what the host's
 // NPCs do to the level's script, 20 the client's noises, 21 health changes, 22 the camera for a partner who watches, 23
 // throws, 24 the tracker's sounds, 25 vocal sounds, 26 and 27 containers and pickups, 28 the menace that the client's
-// screen gives to the host's Alien, 29 doors, 30 the random items, 31 the hiding places. The functions below take them
-// in, each in the file named behind it.
+// screen gives to the host's Alien, 29 doors, 30 the random items, 31 the hiding places, 32 what waits for both
+// players. The functions below take them in, each in the file named behind it.
 static void CharsOnPacket(const unsigned char* p, int n); // chars.h
 static void CharsOnKeyframeAsk(); // chars.h
 static void BodyOnPacket(const unsigned char* p, int n); // body.h
@@ -65,6 +66,7 @@ static void SpotsOnPacket(const unsigned char* p, int n); // spots.h
 static void DoorsOnPacket(const unsigned char* p, int n); // doors.h
 static void MenaceOnPacket(const unsigned char* p, int n); // menace.h
 static void HidesOnPacket(const unsigned char* p, int n); // hides.h
+static void WaitsOnPacket(const unsigned char* p, int n); // waits.h
 static volatile bool g_specOn = false; // this player is dead and watches the partner (spectate.h)
 #pragma pack(push, 1)
 struct NetHdr
@@ -106,13 +108,20 @@ enum : uint8_t
 // g_startLines: the start lines this machine has passed in this load. A Continue has two of them, one after the other.
 static volatile uint8_t g_myStage = STAGE_NONE, g_startLines = 0;
 // How often this machine's world has ended for a load: another level, or a checkpoint of the same level, which leaves
-// g_levelVer as it is.
+// g_levelVer as it is. The start lines count it (`load`), because every load comes by one of them. That there is no
+// player isn't enough: a script that puts them into another suit builds their character anew, and the world goes on.
 static volatile long g_loads = 0;
-static void StageIs(uint8_t s) // called by the main loop and by the engine's thread
+static volatile bool g_played = false, // Whether this world has been played, so that the next load ends it
+    g_linesIn = false; // The hooks at both start lines are in (startline.h). Otherwise the main loop counts
+static void StageIs(uint8_t s, bool load = false) // called by the main loop and by the engine's thread
 {
-    const uint8_t was = g_myStage;
-    if ((s == STAGE_LOADING || s == STAGE_LINE) && (was == STAGE_PLAYING || was == STAGE_OVER))
+    if (s == STAGE_PLAYING || s == STAGE_OVER)
+        g_played = true;
+    else if (s != STAGE_NONE && g_played && (load || !g_linesIn))
+    {
+        g_played = false;
         InterlockedIncrement(&g_loads);
+    }
     g_myStage = s;
 }
 static inline long WorldVer()
@@ -497,6 +506,7 @@ static void SessionOnPacket(const unsigned char* p, int n) // main loop: one pac
     case NK_SPOT: SpotsOnPacket(p, n); break;
     case NK_MENACE: MenaceOnPacket(p, n); break;
     case NK_HIDE: HidesOnPacket(p, n); break;
+    case NK_WAIT: WaitsOnPacket(p, n); break;
     default: InterlockedIncrement(&g_netUnknown); break;
     }
 }

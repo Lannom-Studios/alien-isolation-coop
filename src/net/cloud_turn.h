@@ -2,9 +2,9 @@
 // The co-op link through Cloudflare's relay, part 1: the TURN client.
 //
 // Each player gets an address on Cloudflare's TURN relay and sends only to the relay. So no router has to let anything
-// in, and neither player learns the other's address. The protocol is RFC 8656 over UDP: one allocation, which is kept
-// alive, and a channel to the partner's relayed address. A lost allocation is reported to cloud_link.h, which asks for
-// a new one instead of ending the game.
+// in, and neither player learns the other's address. The protocol is RFC 8656 over UDP. A Turn is one allocation, which
+// is kept alive, with a channel to the partner's relayed address. cloud_link.h has two of them, and hears when one is
+// lost.
 //
 // Nothing here needs the game, so the link test (tests/link) runs it alone. Every call is made under the link's lock
 // (cloud_link.h).
@@ -84,8 +84,23 @@ struct Fault
 {
     double loss = 0, dup = 0;
     int delayMs = 0, jitterMs = 0;
+    std::vector<SOCKET> noOut, noIn; // Nothing gets out of these any more, or in: the relay has forgotten them
+    bool deaf = false; // Nothing gets in at all
+    bool strict = false; // Every address on the relay has an IP of its own: none of an unknown address gets through
 };
 static Fault g_fault;
+static bool Cut(const std::vector<SOCKET>& v, SOCKET s)
+{
+    for (SOCKET x : v)
+        if (x == s) return true;
+    return false;
+}
+static void Mend(SOCKET s) // Its number may come again for a new socket
+{
+    for (std::vector<SOCKET>* v : {&g_fault.noOut, &g_fault.noIn})
+        for (size_t i = v->size(); i-- > 0;)
+            if ((*v)[i] == s) v->erase(v->begin() + i);
+}
 struct Held
 {
     uint32_t at;
@@ -122,7 +137,7 @@ static bool WireSend(SOCKET s, const Addr& to, const uint8_t* p, int n)
     a.sin_addr.s_addr = htonl(to.ip);
     a.sin_port = htons(to.port);
 #ifdef COOPCLOUD_TEST
-    if (Dice() < g_fault.loss) return true; // Lost, and nobody is told, as in a real network
+    if (Dice() < g_fault.loss || Cut(g_fault.noOut, s)) return true; // Lost, and nobody is told, as in a real network
     for (int copies = Dice() < g_fault.dup ? 2 : 1; copies > 1 || g_fault.delayMs || g_fault.jitterMs; copies--)
     {
         if (!copies) return true;
@@ -334,7 +349,7 @@ struct Turn
     enum
     {
         RETRY_MS = 500,
-        TRIES = 10,
+        ANSWER_MS = 5000, // How long the relay may take for an answer
         LIFETIME = 600,
         CHANNEL_MS = 240000
     }; // CHANNEL_MS: when a channel is renewed. The relay keeps it for 10 minutes, but its permission only for 5.
@@ -344,7 +359,7 @@ struct Turn
         uint16_t what;
         int chan;
         Bytes msg;
-        uint32_t next;
+        uint32_t first, next;
         int sends;
     };
     struct Chan
@@ -364,7 +379,8 @@ struct Turn
     int code = 0; // made: with which user name the address was asked for. why, code: the reason of a failure.
     uint8_t key[16];
     bool haveKey = false, refreshing = false;
-    uint32_t refreshAt = 0;
+    uint32_t refreshAt = 0, heardAt = 0; // heardAt: the last sign of life from the relay
+    int patience = ANSWER_MS; // How long it may take for an answer about the address that it has given
     std::vector<Req> reqs;
     std::vector<Chan> chans;
     int cur = -1;
@@ -430,6 +446,7 @@ struct Turn
 #ifdef COOPCLOUD_TEST
             for (Held& h : g_held) h.at = 0;
             WireFlush(1);
+            Mend(s);
 #endif
             closesocket(s);
         }
@@ -444,13 +461,13 @@ struct Turn
         realm.clear();
         nonce.clear();
     }
-    void Renew(const TurnCreds& creds)
+    void Renew(const TurnCreds& creds, uint32_t now) // Newer credentials for the same allocation
     {
         c.user = creds.user;
         c.pass = creds.pass;
         if (haveKey) MakeKey();
-        refreshAt = Ms();
-    } // Newer credentials for the same allocation
+        refreshAt = now;
+    }
 
     Bytes Build(uint16_t what, int chan, const uint8_t id[12], uint32_t lifetime) const
     {
@@ -479,7 +496,8 @@ struct Turn
         r.what = what;
         r.chan = chan;
         r.msg = Build(what, chan, r.id, LIFETIME);
-        r.next = now + RETRY_MS;
+        r.first = now;
+        r.next = now + RETRY_MS / 2;
         r.sends = 1;
         if (!WireSend(s, server, r.msg.data(), (int)r.msg.size())) badSends++;
         if (what == STUN_REFRESH) refreshing = true;
@@ -499,10 +517,9 @@ struct Turn
         chans.push_back({peer, nextNo++, false, false, 0});
         cur = (int)chans.size() - 1;
     }
-    bool Bound() const { return st == UP && cur >= 0 && chans[cur].bound; }
+    bool Bound(const Addr& peer) const { return st == UP && cur >= 0 && chans[cur].bound && chans[cur].peer == peer; }
     bool Send(const uint8_t* p, int n) // To the partner, through the channel
     {
-        if (!Bound()) return false;
         uint8_t b[1500];
         if (n + 4 > (int)sizeof(b)) return false;
         const uint16_t no = chans[cur].no;
@@ -514,20 +531,27 @@ struct Turn
         return WireSend(s, server, b, n + 4);
     }
 
+    // Asks whether the address and the channel are still there.
+    void Check(uint32_t now)
+    {
+        refreshAt = now;
+        if (cur >= 0 && chans[cur].bound) chans[cur].renewAt = now;
+    }
+
     void Tick(uint32_t now)
     {
         if (st != ASKING && st != UP) return;
         for (Req& r : reqs)
         {
-            if (!Due(r.next, now)) continue;
-            if (r.sends >= TRIES)
+            if (Since(r.first, now) >= (r.what == STUN_ALLOCATE ? ANSWER_MS : patience))
             {
                 Fail(0, "the relay doesn't answer");
                 return;
             }
+            if (!Due(r.next, now)) continue;
             if (!WireSend(s, server, r.msg.data(), (int)r.msg.size())) badSends++;
             r.sends++;
-            r.next = now + RETRY_MS;
+            r.next = now + (r.sends < 4 ? RETRY_MS / 2 : RETRY_MS);
         }
         if (st != UP) return;
         if (!refreshing && Due(refreshAt, now)) Ask(STUN_REFRESH, -1, now);
@@ -536,6 +560,7 @@ struct Turn
     }
     void OnDatagram(const uint8_t* p, int n, uint32_t now, Deliver deliver)
     {
+        heardAt = now;
         if (n >= 4 && (p[0] & 0xC0) == 0x40)
         { // Channel data: the channel's number, the length, then what the partner sent
             const uint16_t no = R16(p);
@@ -553,6 +578,9 @@ struct Turn
         if (!m.ok) return;
         if (m.Type() == STUN_DATA_IND)
         {
+#ifdef COOPCLOUD_TEST
+            if (g_fault.strict) return;
+#endif
             int l;
             const uint8_t* d = m.Find(SA_DATA, &l);
             if (d) deliver(d, l, m.Address(SA_PEER), now);

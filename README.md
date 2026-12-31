@@ -33,6 +33,7 @@ Good to know:
 - A new co-op game or a mission replaces the save behind your Continue button, as a new game always does. Finish or back up your own playthrough first. Epic's version keeps its saves in `%LOCALAPPDATA%\The Creative Assembly\Alien Isolation`, and Steam's in `userdata\<a number>\214490\remote` in Steam's own folder.
 - Voice chat works like a voice in the game: close by it's clear, and it fades with distance and walls. Wear headphones. **M** switches your microphone off and on.
 - **Enemies hear you talk, too.** Talking carries about as far as running, shouting as far as a gunshot, and a whisper about 12 metres. While the Alien is in the vents, it doesn't hear you. With loudspeakers instead of headphones, your microphone picks up the voices in the game, and enemies may come for those too. The host can switch all this off in the **Multiplayer** menu.
+- Cutscenes that take you somewhere else, the end of a level, lifts and trains wait until you're both there. If your partner leaves the game, you go on alone.
 - If one of you dies, it's game over for both. The other one watches it happen, then you both go on from your last save. Either of you can save, and it saves for both.
 - On Windows, the game is the normal single-player one when you start it from Steam or Epic as usual.
 

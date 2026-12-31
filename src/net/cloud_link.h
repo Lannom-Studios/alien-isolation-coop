@@ -9,7 +9,11 @@
 // arrive in order (split when long, sent again until acknowledged). A keepalive repeats this player's lobby state, so
 // the next one makes good for a lost one.
 //
-// One thread owns the socket (NetMain). Everything else calls in under one lock.
+// There are two ways through the relay, each with an address of its own on both sides. Every now and then the relay
+// stops answering one of the addresses for good, while a new one works at once. The second way is kept ready for that:
+// a player who hears nothing for a moment asks for everything on both ways, and stays with the one it comes on.
+//
+// One thread owns the sockets (NetMain). Everything else calls in under one lock.
 #include "net/cloud_turn.h"
 #include "monocypher.h"
 #include <cstdarg>
@@ -28,6 +32,7 @@ enum
     QUEUE_MAX = 1 << 20,
     INBOX_MAX = 4096,
     STATE_MAX = 256,
+    KEEP_HEAD = 22, // A keepalive up to the state: three numbers for the ping, and this player's two addresses
     PACKET_MAX = 1300,
     SEAL = 24 /* counter 8, tag 16 */
 };
@@ -38,6 +43,12 @@ enum : uint8_t
     P_FRAG = 3,
     P_ACK = 4,
     P_BYE = 5,
+    P_PROBE = 6, // A keepalive on the way that isn't in use
+    P_TYPE = 0x1F,
+    // On every packet, what its sender hears: on which way (set: the second), and whether that one has gone silent, so
+    // that everything is wanted on both.
+    P_SECOND = 0x20,
+    P_BOTH = 0x40,
     P_HAS_ACK = 0x80
 };
 enum : uint8_t
@@ -77,8 +88,13 @@ struct Session
 {
     bool on = false, heard = false;
     uint8_t peerPub[32] = {}, txKey[32] = {}, rxKey[32] = {};
-    Addr peerRelay;
-    uint32_t startedMs = 0, lastHeard = 0, lastKeep = 0;
+    uint32_t startedMs = 0, lastHeard = 0, lastKeep = 0, lastSent = 0;
+    // hear: the way that the partner's packets come on. send: the way that they hear this player on, as they say.
+    int hear = 0, send = 0;
+    uint32_t bothAt = 0; // When they last wanted everything on both ways
+    bool both = false, doubt = false; // doubt: nothing came for a while, so this player wants it on both
+    bool spareSaid = false;
+    float pace = 100; // The usual ms from one packet to the next
     uint64_t txCount = 0, rxMax = 0, rxGood = 0, rxFirst = 0;
     uint32_t seen[64] = {}; // Which of the last 2016 packets were received, one bit for each counter (RFC 6479)
     std::deque<TxFrag> tx;
@@ -167,17 +183,31 @@ static void Say(const char* fmt, ...)
     va_end(a);
     if (g_say.size() < 200) g_say.push_back(t);
 }
-static Turn& T = *new Turn;
+struct Way
+{
+    Turn t; // This player's address on the relay
+    Addr peer; // The partner's
+    int fails = 0;
+    uint32_t openAt = 0, upAt = 0, checkAt = 0;
+    uint32_t heard = 0, any = 0,
+             probed = 0; // The last packet from the partner on it, the last one or probe, and the last
+    // probe to them
+    int news = 0; // Packets from the partner on it since the last one on the way they usually come on
+    int creds = 0; // Which credentials it uses (g_credsNo)
+    bool secondPort = false, up = false, ready = false;
+    bool check = false; // At the next chance: whether the relay still has the address
+};
+static Way* const W = new Way[2];
+static int g_inWay = 0; // The way that the datagram in hand came on
 static Session& S = *new Session;
 static Counts C;
 // Set by cloud_room.h: whether to hold an address on the relay, with which credentials, and who the two players are.
 static bool g_want = false, g_iHost = false, g_haveCreds = false, g_credsBad = false, g_byeSeen = false;
 static TurnCreds& g_creds = *new TurnCreds;
+static int g_credsNo = 0; // Goes up with every new credentials
+static uint32_t g_credsAt = 0;
 static char g_code[8] = "";
 static uint8_t g_sk[32], g_pk[32];
-static int g_allocFails = 0;
-static uint32_t g_allocAt = 0, g_upAt = 0, g_probeAt = 0;
-static bool g_secondPort = false;
 static std::string& g_relayTrouble = *new std::string;
 static long g_sessions = 0;
 static std::deque<Message>& g_inbox = *new std::deque<Message>;
@@ -208,9 +238,23 @@ static bool MakeKeys()
     crypto_wipe(out, sizeof(out));
     return true;
 }
+static bool Ready(const Way& w) // Can something be sent on it?
+{
+    return w.peer.Set() && w.t.Bound(w.peer);
+}
+static bool Reachable()
+{
+    return Ready(W[0]) || Ready(W[1]);
+}
 static void DropSession()
 {
     S = Session();
+    for (int i = 0; i < 2; i++)
+    {
+        W[i].peer = Addr();
+        W[i].news = 0;
+        W[i].ready = false;
+    }
     g_inbox.clear();
     g_inboxLoose = 0;
     g_peerStateN = 0;
@@ -236,12 +280,12 @@ static bool SetPartner(const uint8_t pub[32], const Addr& relay) // True: someon
 {
     if (S.on && !memcmp(S.peerPub, pub, 32))
     {
-        S.peerRelay = relay;
+        W[0].peer = relay;
         return false;
     }
     DropSession();
     memcpy(S.peerPub, pub, 32);
-    S.peerRelay = relay;
+    W[0].peer = relay; // The server knows the address on the first way only
     S.on = MakeKeys();
     S.startedMs = Ms();
     S.lastKeep = S.startedMs - 60000;
@@ -255,8 +299,8 @@ static bool SetPartner(const uint8_t pub[32], const Addr& relay) // True: someon
 // after it are in. Returns the length.
 static int Begin(uint8_t* p, uint8_t type)
 {
-    p[0] = type;
-    if (!S.ackDue) return 1;
+    p[0] = (uint8_t)(type | (S.hear ? P_SECOND : 0) | (S.doubt ? P_BOTH : 0));
+    if (!S.ackDue || type == P_PROBE) return 1;
     uint64_t bits = 0;
     for (int i = 0; i < WINDOW - 1; i++)
         if (S.rx[(S.rxNext + 1 + i) % WINDOW].have) bits |= 1ull << i;
@@ -266,29 +310,54 @@ static int Begin(uint8_t* p, uint8_t type)
     S.ackDue = 0;
     return 13;
 }
-static bool Seal(const uint8_t* p, int n)
+// only: on this way alone, whichever is in use.
+static bool Seal(const uint8_t* p, int n, int only = -1)
 {
     uint8_t b[SEAL + PACKET_MAX], nonce[24] = {};
-    if (n > PACKET_MAX || !S.on || !T.Bound()) return false;
+    if (n > PACKET_MAX || !S.on || !Reachable()) return false;
     const uint64_t c = ++S.txCount;
     memcpy(nonce, &c, 8);
     memcpy(b, &c, 8);
     crypto_aead_lock(b + SEAL, b + 8, S.txKey, nonce, nullptr, 0, p, (size_t)n);
-    if (!T.Send(b, SEAL + n)) return false;
+    const int one = only >= 0 ? only : Ready(W[S.send]) ? S.send : 1 - S.send;
+    bool sent = false;
+    for (int i = 0; i < 2; i++)
+        if ((i == one || (only < 0 && S.both)) && Ready(W[i])) sent |= W[i].t.Send(b, SEAL + n);
+    if (!sent) return false;
     C.sentPkt++;
     C.sentBytes += SEAL + n;
+    if (only < 0) S.lastSent = Ms();
     return true;
 }
-static void SendKeep(uint32_t now)
+static void PutAddr(uint8_t* p, const Addr& a)
+{
+    memcpy(p, &a.ip, 4);
+    memcpy(p + 4, &a.port, 2);
+}
+static Addr GetAddr(const uint8_t* p)
+{
+    Addr a;
+    memcpy(&a.ip, p, 4);
+    memcpy(&a.port, p + 4, 2);
+    return a;
+}
+static void SendKeep(uint32_t now, int probe = -1) // probe: the way that isn't in use, to see if it works
 {
     uint8_t p[PACKET_MAX];
-    if (!T.Bound()) return;
-    int n = Begin(p, P_KEEP);
+    if (!Reachable()) return;
+    int n = Begin(p, probe >= 0 ? P_PROBE : P_KEEP);
     const uint16_t held = S.pingSet && Since(S.pingAt, now) < 60000 ? (uint16_t)Since(S.pingAt, now) : 0xFFFF;
     memcpy(p + n, &now, 4);
     memcpy(p + n + 4, &S.pingT, 4);
     memcpy(p + n + 8, &held, 2);
-    n += 10;
+    for (int i = 0; i < 2; i++) PutAddr(p + n + 10 + 6 * i, W[i].t.st == Turn::UP ? W[i].t.relayed : Addr());
+    n += KEEP_HEAD;
+    if (probe >= 0)
+    {
+        Seal(p, n, probe);
+        W[probe].probed = now;
+        return;
+    }
     memcpy(p + n, g_myState, (size_t)g_myStateN);
     n += g_myStateN;
     Seal(p, n);
@@ -312,7 +381,7 @@ static void SendFrag(TxFrag& f, uint32_t now)
 // partner has room for WINDOW of them.
 static void Flush(uint32_t now)
 {
-    if (!T.Bound()) return;
+    if (!Reachable()) return;
     int k = 0;
     for (TxFrag& f : S.tx)
     {
@@ -406,6 +475,35 @@ static void OnFrag(uint32_t seq, uint8_t ff, const uint8_t* p, int n, uint32_t n
         }
     }
 }
+static void PartnerAt(int way, const Addr& at)
+{
+    if (W[way].peer == at) return;
+    const bool moved = W[way].peer.Set();
+    W[way].peer = at;
+    if (moved) Say("[room] the other player has a new address on the relay\n");
+}
+// A packet from the partner came on the way g_inWay: notes it, and decides on which way they are heard from here on.
+static void HeardOn(uint8_t type, uint32_t now)
+{
+    Way &w = W[g_inWay], &usual = W[S.hear];
+    w.any = now;
+    if ((type & P_TYPE) == P_PROBE) return;
+    if (g_inWay == S.hear)
+    {
+        const float gap = (float)Since(w.heard, now);
+        if (gap >= 0 && gap < 1000) S.pace += (gap - S.pace) / 16;
+        W[1 - S.hear].news = 0;
+    }
+    w.heard = now;
+    if (g_inWay != S.hear && ++w.news >= 4 && S.doubt)
+    {
+        Say("[room] !! nothing came on the %s way through the relay for %d ms: the other one is in use now\n",
+            S.hear ? "second" : "first", (int)Since(usual.heard, now));
+        S.hear = g_inWay;
+        w.news = usual.news = 0;
+        usual.check = true;
+    }
+}
 // What the relay passed on. It is dropped unless it comes from the partner and is here for the first time. from: the
 // sender's address on the relay.
 static void OnSealed(const uint8_t* p, int n, const Addr& from, uint32_t now)
@@ -418,17 +516,18 @@ static void OnSealed(const uint8_t* p, int n, const Addr& from, uint32_t now)
         return;
     }
     memcpy(&c, p, 8);
-    if (!S.Fresh(c))
-    {
-        C.twice++;
-        return;
-    }
     memcpy(nonce, &c, 8);
     if (crypto_aead_unlock(b, p + 8, S.rxKey, nonce, nullptr, 0, p + SEAL, (size_t)(n - SEAL)))
     {
         C.refused++;
         return;
     }
+    if (S.heard) HeardOn(b[0], now);
+    if (!S.Fresh(c))
+    {
+        C.twice++;
+        return;
+    } // Here already, from the other way or sent twice
     S.Mark(c);
     C.recvPkt++;
     C.recvBytes += n;
@@ -436,15 +535,17 @@ static void OnSealed(const uint8_t* p, int n, const Addr& from, uint32_t now)
     if (!S.heard)
     {
         S.lastKeep = now - 60000;
+        for (int i = 0; i < 2; i++) W[i].heard = W[i].any = now;
         SetEvent(g_webWake);
     } // Answer at once, the partner may not have heard anything from here yet
     S.heard = true;
     S.lastHeard = now;
-    if (from.Set() && from != S.peerRelay && c == S.rxMax)
+    if (c == S.rxMax)
     {
-        S.peerRelay = from;
-        Say("[room] the other player has a new address on the relay\n");
-    } // Certainly the partner's address: nobody else can seal a packet
+        if (from.Set()) PartnerAt(g_inWay, from); // Certainly theirs: nobody else can seal a packet
+        S.send = b[0] & P_SECOND ? 1 : 0;
+        if (b[0] & P_BOTH) S.bothAt = now;
+    }
     int at = 1;
     if (b[0] & P_HAS_ACK)
     {
@@ -458,12 +559,13 @@ static void OnSealed(const uint8_t* p, int n, const Addr& from, uint32_t now)
     }
     p = b + at;
     n -= at;
-    switch (b[0] & 0x7F)
+    switch (b[0] & P_TYPE)
     {
-    case P_KEEP: {
+    case P_KEEP:
+    case P_PROBE: {
         uint32_t echo;
         uint16_t held;
-        if (n < 10) return;
+        if (n < KEEP_HEAD) return;
         memcpy(&S.pingT, p, 4);
         S.pingAt = now;
         S.pingSet = true;
@@ -471,10 +573,15 @@ static void OnSealed(const uint8_t* p, int n, const Addr& from, uint32_t now)
         memcpy(&held, p + 8, 2);
         if (held != 0xFFFF) S.Rtt((float)(Since(echo, now) - (int32_t)held));
         S.deaf = held > 4000 && Since(S.startedMs, now) > 8000; // A keepalive goes out every second
-        if (n - 10 <= STATE_MAX)
+        for (int i = 0; i < 2 && c == S.rxMax; i++)
         {
-            memcpy(g_peerState, p + 10, (size_t)(n - 10));
-            g_peerStateN = n - 10;
+            const Addr theirs = GetAddr(p + 10 + 6 * i);
+            if (theirs.Set()) PartnerAt(i, theirs);
+        }
+        if ((b[0] & P_TYPE) == P_KEEP && n - KEEP_HEAD <= STATE_MAX)
+        {
+            memcpy(g_peerState, p + KEEP_HEAD, (size_t)(n - KEEP_HEAD));
+            g_peerStateN = n - KEEP_HEAD;
         }
         break;
     }
@@ -511,56 +618,115 @@ static void SendBye()
     }
 }
 
-static void LinkTick(uint32_t now)
+// One way's address on the relay: made when it is wanted, checked when nothing comes on it, made again when the relay
+// has lost it.
+static void WayTick(int i, uint32_t now)
 {
-    // The address on the relay: made when a room wants one, made again when the relay has lost it.
-    if (g_want && T.st == Turn::OFF && g_haveCreds && !g_credsBad && Due(g_allocAt, now))
-        T.Open(g_creds, g_secondPort, now);
-    if (T.st == Turn::UP && !T.refreshing)
+    Way &w = W[i], &other = W[1 - i];
+    Turn& t = w.t;
+    const bool met = S.on && S.heard;
+    if (i == 1 && t.st != Turn::OFF && !(g_want && met))
+    { // The second way is for two players who have found each other
+        t.Close(true);
+        w.fails = 0;
+        w.openAt = now;
+    }
+    if (g_want && (i == 0 || met) && t.st == Turn::OFF && g_haveCreds && !g_credsBad && Due(w.openAt, now))
     {
-        // Nothing comes from the partner: ask the relay whether it still has the address. During the wait for a partner
-        // this also keeps the router's way back open.
-        const int32_t quiet = !S.on || !S.heard ? 3600000 : S.deaf ? 10000 : Since(S.lastHeard, now);
-        if (quiet > 3000 && Since(g_probeAt, now) > (quiet < 60000 ? 4000 : 20000))
+        t.Open(g_creds, w.secondPort, now);
+        w.creds = g_credsNo;
+    }
+    // A relay may refuse newer credentials for an address that it has given before, and that costs the address. So the
+    // way in use gets them only once the other one works with them.
+    if (t.st == Turn::UP && w.creds != g_credsNo &&
+        (!met || i != S.send || (Ready(other) && other.creds == g_credsNo && !other.t.refreshing) ||
+            Since(g_credsAt, now) > 10000))
+    {
+        w.creds = g_credsNo;
+        t.Renew(g_creds, now);
+    }
+    if (t.st == Turn::UP && !t.refreshing)
+    {
+        // Nothing comes from the partner on this way: ask the relay whether it still has the address. During the wait
+        // for a partner this also keeps the router's way back open.
+        const bool wanted = i == S.send && S.bothAt && Since(S.bothAt, now) < 1000; // They don't hear this player on it
+        const int32_t quiet = !met ? 3600000 : S.deaf ? 10000 : Since(w.any, now);
+        const bool silent = !met || S.deaf || wanted || (i == S.hear ? S.doubt : quiet > 5000);
+        if (w.check || (silent && Since(w.checkAt, now) > (quiet < 60000 ? 2000 : 20000)))
         {
-            g_probeAt = now;
-            T.refreshAt = now;
+            w.check = false;
+            w.checkAt = now;
+            t.Check(now);
         }
     }
-    const bool wasUp = T.st == Turn::UP;
-    T.Tick(now);
-    if (T.st == Turn::FAILED)
+    // The relay that answers on one way and not on the other has lost that address. If it answers on neither, this
+    // player's own line may be down: then the second way waits for it, because both addresses are still good after that.
+    // The other way may be the first to come back. The answer to this one gets a moment more to come then.
+    const bool answers = other.t.st == Turn::UP && Since(other.t.heardAt, now) < 1500 && Since(other.upAt, now) > 1500;
+    t.patience = answers ? 1500 : i == 0 ? 2500 : 60000;
+    t.Tick(now);
+    if (t.st == Turn::FAILED)
     { // The failure was found in Tick, or before that in OnDatagram. lost: the relay had given an address.
-        const bool lost = T.relayed.Set(), quick = lost && Since(g_upAt, now) > 10000;
-        Say("[room] !! %s%s: asking again\n", T.why.c_str(), lost ? " (it had given one)" : "");
-        g_relayTrouble = T.why;
+        const bool lost = t.relayed.Set(), quick = lost && Since(w.upAt, now) > 10000;
+        if (i == 0 || w.fails < 2)
+            Say("[room] !! %s%s: asking again%s\n", t.why.c_str(), lost ? " (it had given one)" : "",
+                i ? " (the second way)" : "");
+        if (i == 0) g_relayTrouble = t.why;
         // New credentials are needed first, and cloud_room.h asks for them. A 441 after a renewal is different: the
         // relay doesn't take the newer credentials for an old address, so they are used for a new one.
-        if (T.code == 401 || T.code == 403 || (T.code == 441 && T.made == T.c.user)) g_credsBad = true;
-        if (!T.code && !lost) g_secondPort = !g_secondPort; // No answer: this network may block the port
-        T.Close(false);
-        g_allocFails = quick ? 0 : g_allocFails + 1;
-        const int wait = quick ? 100 : g_allocFails < 5 ? 500 << g_allocFails : 15000;
-        g_allocAt = now + (uint32_t)wait;
+        if (t.code == 401 || t.code == 403 || (t.code == 441 && t.made == t.c.user)) g_credsBad = true;
+        if (!t.code && !lost) w.secondPort = !w.secondPort; // No answer: this network may block the port
+        if (S.hear == i && Ready(other))
+        { // Something may still come on this way, and that ends now: the other player hears of it before they notice
+            S.hear = 1 - i;
+            other.heard = now;
+            S.lastKeep = now - 60000;
+        }
+        t.Close(false);
+        w.fails = quick ? 0 : w.fails + 1;
+        const int wait = quick ? 100 : w.fails < 5 ? 500 << w.fails : 15000 << (i ? 2 : 0);
+        w.openAt = now + (uint32_t)wait;
         SetEvent(g_webWake);
     }
-    if (T.st == Turn::UP && !wasUp) g_upAt = g_probeAt = now;
-    if (T.st == Turn::UP && Since(g_upAt, now) > 10000)
-    {
-        g_allocFails = 0;
-        g_relayTrouble.clear();
+    if (t.st == Turn::UP && !w.up)
+    { // Since the last look: the relay's answer comes in OnDatagram
+        w.upAt = w.checkAt = now;
+        S.lastKeep = now - 60000; // The partner hears of the new address with the next keepalive
     }
-    static Addr s_told;
-    if (T.st == Turn::UP && T.relayed != s_told)
+    w.up = t.st == Turn::UP;
+    if (t.st == Turn::UP && Since(w.upAt, now) > 10000)
     {
-        s_told = T.relayed;
+        w.fails = 0;
+        if (i == 0) g_relayTrouble.clear();
+    }
+    if (S.on && t.st == Turn::UP && w.peer.Set()) t.Peer(w.peer);
+    if (Ready(w) == w.ready) return;
+    w.ready = !w.ready;
+    w.any = now; // The partner's side may take a moment longer
+    if (i == 0 || !w.ready || S.spareSaid) return;
+    S.spareSaid = true;
+    Say("[room] a second way through the relay is ready\n");
+}
+static void LinkTick(uint32_t now)
+{
+    for (int i = 0; i < 2; i++) WayTick(i, now);
+    static Addr s_told;
+    if (W[0].t.st == Turn::UP && W[0].t.relayed != s_told)
+    {
+        s_told = W[0].t.relayed;
         SetEvent(g_webWake);
     } // The partner must hear of it (cloud_room.h)
-    if (!S.on || T.st != Turn::UP) return;
-    if (S.peerRelay.Set()) T.Peer(S.peerRelay);
-    if (!T.Bound()) return;
+    if (!S.on) return;
+    // Nothing for much longer than usual: everything is wanted on both ways. The other player notices the same at the
+    // same time, if the whole way is gone.
+    const int usual = (int)(S.pace * 8), most = usual < 350 ? 350 : usual > 700 ? 700 : usual;
+    S.doubt = S.heard && Since(W[S.hear].heard, now) > most;
+    S.both = S.doubt || (S.bothAt && Since(S.bothAt, now) < 500);
+    if (!Reachable()) return;
     const int every = LinkedAt(now) ? 1000 : Since(S.startedMs, now) < 30000 || S.heard ? 200 : 1000;
-    if (g_stateNews || Since(S.lastKeep, now) >= every) SendKeep(now);
+    if (g_stateNews || Since(S.lastKeep, now) >= every || (S.heard && Since(S.lastSent, now) >= 300)) SendKeep(now);
+    const int spare = 1 - S.send;
+    if (S.heard && Ready(W[spare]) && Ready(W[S.send]) && Since(W[spare].probed, now) >= 2000) SendKeep(now, spare);
     Flush(now);
     if (S.ackDue && (S.ackDue >= 2 || Since(S.ackSince, now) >= 15))
     {
@@ -574,18 +740,17 @@ static DWORD WINAPI NetMain(LPVOID)
     static uint8_t b[2048];
     for (;;)
     {
-        SOCKET s;
+        fd_set r;
+        FD_ZERO(&r);
         {
             Lock l;
-            s = T.s;
+            for (int i = 0; i < 2; i++)
+                if (W[i].t.s != INVALID_SOCKET) FD_SET(W[i].t.s, &r);
         }
-        if (s == INVALID_SOCKET)
+        if (!r.fd_count)
             WaitForSingleObject(g_netWake, 20);
         else
         {
-            fd_set r;
-            FD_ZERO(&r);
-            FD_SET(s, &r);
             timeval tv = {0, 5000};
             if (select(0, &r, nullptr, nullptr, &tv) == SOCKET_ERROR) Sleep(1);
         }
@@ -594,16 +759,23 @@ static DWORD WINAPI NetMain(LPVOID)
 #ifdef COOPCLOUD_TEST
         WireFlush(now);
 #endif
-        for (int k = 0; k < 512 && T.s != INVALID_SOCKET; k++)
+        for (g_inWay = 0; g_inWay < 2; g_inWay++)
         {
-            sockaddr_in a = {};
-            int al = sizeof(a);
-            const int n = recvfrom(T.s, (char*)b, sizeof(b), 0, (sockaddr*)&a, &al);
-            if (n < 0) break;
-            Addr from;
-            from.ip = ntohl(a.sin_addr.s_addr);
-            from.port = ntohs(a.sin_port);
-            if (from == T.server) T.OnDatagram(b, n, now, OnSealed); // Only the relay knows this socket
+            Turn& t = W[g_inWay].t;
+            for (int k = 0; k < 512 && t.s != INVALID_SOCKET; k++)
+            {
+                sockaddr_in a = {};
+                int al = sizeof(a);
+                const int n = recvfrom(t.s, (char*)b, sizeof(b), 0, (sockaddr*)&a, &al);
+                if (n < 0) break;
+#ifdef COOPCLOUD_TEST
+                if (g_fault.deaf || Cut(g_fault.noIn, t.s)) continue;
+#endif
+                Addr from;
+                from.ip = ntohl(a.sin_addr.s_addr);
+                from.port = ntohs(a.sin_port);
+                if (from == t.server) t.OnDatagram(b, n, now, OnSealed); // Only the relay knows this socket
+            }
         }
         LinkTick(now);
     }

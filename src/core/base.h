@@ -326,6 +326,7 @@ static GameBase GameHere()
 // runs, 0x10: a movie, 0x401: a menu or a load)
 #define RVA_PAUSE 0x12F194C
 #define PAUSE_WORLD 0x179FF // The reasons that stop the world, as the engine itself tests them (VA 0x78CC90 and others)
+#define PAUSE_LOAD 0x400 // The one that a menu and a load have in common, and nothing in play
 // VA 0x1827A3C, Steam version only: the game puts the address of RVA_STEAM_CB here as soon as its own SteamAPI_Init is
 // through (coop.cpp waits for that)
 #define RVA_STEAM_MARK 0x1427A3C
