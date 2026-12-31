@@ -23,6 +23,7 @@
 #include "world/bus.h"
 #include "npc/weapons.h"
 #include "world/follow.h"
+#include "world/waits.h"
 #include "npc/senses.h"
 #include "partner/prey.h"
 #include "partner/kills.h"
@@ -425,6 +426,11 @@ static void MainLoop()
     }
     else
         printf("[steam] this copy of the game has no Steam\n");
+    {
+        wchar_t game[MAX_PATH];
+        swprintf(game, MAX_PATH, L"%scoop\\coop_game%s.txt", g_gameDir, g_copyNo == 1 ? L"" : L"_2");
+        cooplobby::GameFile(game);
+    }
     cooplink::g_cloud = cfg.cloud != 0 || !coopsteam::g_ok;
     if (!cfg.cloud && !coopsteam::g_ok)
         printf(
@@ -669,6 +675,7 @@ static void MainLoop()
                     : cfg.overlapOn ? "not drawn"
                                     : "coop.ini relay_overlap = 0: drawn");
                 const bool sl = InstallStartHook(base), bl = InstallScreenHook(base);
+                g_linesIn = sl && bl;
                 g_startTogether = cfg.startTogether != 0;
                 printf("[level] both start a level, and a Continue, together: %s\n",
                     !sl               ? "!! off: the level start is NOT as disassembled"
@@ -993,6 +1000,15 @@ static void MainLoop()
                     cooplobby::RefreshJoinable();
                 } // The last lobby, or with Steam the friends' lobbies
                 cooplobby::Pump(COOP_BUILD);
+                {
+                    static DWORD s_since = 0; // since when the two have been in this level together
+                    if (!LocalPlayer() || !g_levelRunning || !g_partner.seen || !g_partner.inLevel ||
+                        MsAge(g_partner.lastMs, now) > 5000 || _stricmp(g_partner.level, g_levelName))
+                        s_since = 0;
+                    else if (!s_since)
+                        s_since = now | 1;
+                    cooplobby::Together(s_since && MsAge(s_since, now) > 60000);
+                }
                 if (cooplobby::g_st == cooplobby::St::In)
                 {
                     cooplobby::SetMic(coopvoice::MicCode());
@@ -1323,6 +1339,7 @@ static void MainLoop()
             BusPump();
             BusLogPump(); // The bus: its mode, the ids, what is to be sent, its log lines
             NodesLogPump(); // The multiplayer nodes: their self-test and the list of participants
+            WaitsPump(cooplink::Ready() && cooplink::HasPeer()); // What waits for both players
             if (g_isHost) WevSend(); // What the weapons of the host's NPCs do
             FollowPoll(); // The follow layer: its mode, what the host captures, what the client holds back
             if (g_isHost) FollowHostPump(g_fCapOn);

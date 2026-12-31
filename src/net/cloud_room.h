@@ -236,11 +236,13 @@ static void End(bool tell)
         SendBye();
         g_left.push_back({g_code, R.token, Hex(g_pk, 32)});
     }
-    T.Close(true);
+    for (int i = 0; i < 2; i++)
+    {
+        W[i].t.Close(true);
+        W[i] = Way();
+    }
     DropSession();
     g_want = g_haveCreds = g_credsBad = g_byeSeen = false;
-    g_secondPort = false;
-    g_allocFails = 0;
     g_relayTrouble.clear();
     g_creds = TurnCreds();
     const uint32_t gen = ++g_gen;
@@ -349,7 +351,7 @@ static void AskOpen(const RoomState& r, const std::string& code) // Asks for a n
         g_iHost = R.host;
         g_creds = c;
         g_haveCreds = g_want = true;
-        g_allocAt = Ms();
+        W[0].openAt = W[1].openAt = Ms();
         SetEvent(g_netWake);
         uint32_t session = 2166136261u;
         // The same number in both players' logs. Only 16 bits of it are written: all 32 would give the code away.
@@ -368,7 +370,9 @@ static bool TakeHere(const RoomState& r, int st, const std::string& body, const 
     if (R.gen != r.gen) return true;
     const int32_t waited = Since(R.since, now);
     const bool linked = LinkedAt(now);
-    R.pollAt = now + (waited < 120000 ? 2000 : waited < 600000 ? 5000 : waited < 3600000 ? 15000 : 30000);
+    // A partner who has just gone silent may have a new address in a moment, however old the room is
+    const bool hurry = waited < 120000 || (linked && Since(S.lastHeard, now) > 1000);
+    R.pollAt = now + (hurry ? 2000 : waited < 600000 ? 5000 : waited < 3600000 ? 15000 : 30000);
     if (st == 410 || st == 403 || st == 404)
     {
         if (linked)
@@ -395,10 +399,10 @@ static bool TakeHere(const RoomState& r, int st, const std::string& body, const 
         R.credsAt = now;
         R.credsMs = ms;
         g_credsBad = false;
-        if (T.st == Turn::UP)
-            T.Renew(g_creds);
-        else
-            g_allocAt = now;
+        g_credsNo++;
+        g_credsAt = now;
+        for (int i = 0; i < 2; i++)
+            if (W[i].t.st != Turn::UP) W[i].openAt = now;
     }
     else if (renew)
     { // Refused: asked again in a minute, or in ten seconds if there is no address without new credentials
@@ -415,7 +419,7 @@ static bool TakeHere(const RoomState& r, int st, const std::string& body, const 
         R.peer = PA_NONE; // They said goodbye. Their game's message to the server is still on its way, or got lost.
     else if (here)
     {
-        const bool moved = S.on && S.peerRelay != at;
+        const bool moved = S.on && W[0].peer != at;
         if (SetPartner(pub, at))
             Say("[room] the other player is in the room: connecting\n");
         else if (moved)
@@ -531,10 +535,10 @@ static DWORD WINAPI WebMain(LPVOID)
             }
             r = R;
             code = g_code;
-            relay = T.st == Turn::UP ? T.relayed : Addr();
+            relay = W[0].t.st == Turn::UP ? W[0].t.relayed : Addr();
             if (R.ph == PH_ROOM)
             {
-                const bool silent = !linked || S.deaf || Since(S.lastHeard, now) > 4000;
+                const bool silent = !linked || S.deaf || Since(S.lastHeard, now) > 2000;
                 gone = R.host && (R.ghost || (S.on && (S.heard ? Since(S.lastHeard, now) > 10000
                                                                : Since(S.startedMs, now) > UNHEARD_MS)));
                 renew = Due(R.pollAt, now) &&
@@ -685,7 +689,7 @@ static void Look(View* v)
     v->dropped = C.inboxFull + C.queueFull + C.tooLong;
     v->outMB = C.sentBytes / 1048576.0;
     v->inMB = C.recvBytes / 1048576.0;
-    if (g_relayTrouble.size())
+    if (g_relayTrouble.size() && !linked)
         strncpy_s(v->trouble, g_relayTrouble.c_str(), _TRUNCATE);
     else if (R.webFails > 1 && !linked)
         strcpy_s(v->trouble, "the co-op server doesn't answer");
@@ -700,7 +704,7 @@ static bool Send(const void* p, int n) // Unreliable: sent at once or not at all
 {
     if (!g_started || n <= 0 || n > MSG_MAX) return false;
     Lock l;
-    if (!S.heard || !T.Bound()) return false;
+    if (!S.heard || !Reachable()) return false;
     uint8_t b[PACKET_MAX];
     const int h = Begin(b, P_MSG);
     memcpy(b + h, p, (size_t)n);

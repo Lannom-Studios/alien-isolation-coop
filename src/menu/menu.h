@@ -58,6 +58,15 @@ static int GArgInt(const unsigned char* args) // a number argument, a GFx::Value
     int t = *(const int*)(args + 4) & ~0x40;
     return t == 5 ? (int)*(const double*)(args + 8) : *(const int*)(args + 8);
 }
+// The calls that come by the hundred while a menu is open: questions, the highlight of the item wheel, listeners.
+static bool MenuChatter(const char* n)
+{
+    static const char* const begins[] = {"get_", "is_", "set_stick", "set_last_highlighted", "callback_currently",
+        "ColourChanged", "PlaySound", "TranslateString"};
+    for (const char* b : begins)
+        if (!strncmp(n, b, strlen(b))) return true;
+    return strstr(n, "InputListener") || strstr(n, "AnalogueListener") || strstr(n, "AnalogPlayerInput");
+}
 static void __fastcall hEICallback(
     void* ei, void* edx, void* movie, const char* name, const unsigned char* args, unsigned argc)
 {
@@ -77,10 +86,8 @@ static void __fastcall hEICallback(
             swallow = true;
             InterlockedIncrement(&g_mpAttractSwallowed);
         }
-        if (name && strcmp(name, "PlaySound") && strcmp(name, "get_button_from_action_mapping") &&
-            strcmp(name, "get_localised_button_name") && strcmp(name, "is_cross_and_circle_swapped") &&
-            strcmp(name, "TranslateString"))
-        { // the frequent ones, button names and sounds, are only counted
+        if (name && !MenuChatter(name)) // the frequent ones are only counted
+        {
             long h = g_menuHead;
             if (h - g_menuTail < 64)
             {
@@ -2008,11 +2015,7 @@ static void MpHandle()
                     snprintf(md, sizeof(md), "cp:%s|%s", g_mpMissions[v - 2].data, g_mpMissions[v - 2].name);
                 LeaveCriticalSection(&g_mpCs);
             }
-            if (md[0] && IsOwner() && strcmp(md, g_mode))
-            {
-                SetMode(md);
-                printf("[lobby] campaign choice: %s\n", md);
-            }
+            if (md[0]) Choose(md);
         }
     }
     if (g_mpNote[0] && MsAge(g_mpNoteMs, now) > 8000)

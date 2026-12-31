@@ -348,7 +348,7 @@ struct DmgNote
 static DmgNote g_dmgNote[32];
 static volatile long g_dmgNoteHead = 0;
 static long g_dmgNoteTail = 0;
-static volatile long g_dmgNoteN[3][BK_N]; // Of each kind the first 10 in a level, for each `who`
+static volatile long g_dmgNoteN[3][BK_N]; // Of each kind the first 10 in a level, for each `who`, and what kills
 static uint32_t BusDamage(uint8_t k, const uint8_t* p, uint16_t* nOut)
 {
     uint32_t d = 0;
@@ -392,7 +392,8 @@ static uint32_t BusDamage(uint8_t k, const uint8_t* p, uint16_t* nOut)
 // The main thread (the event poster and the flush)
 static void DmgNotePut(uint8_t who, uint8_t k, const uint8_t* p, uint16_t hp0, uint16_t hp1)
 {
-    if (who > 2 || k >= BK_N || InterlockedIncrement(&g_dmgNoteN[who][k]) > 10) return;
+    if (who > 2 || k >= BK_N) return;
+    if (InterlockedIncrement(&g_dmgNoteN[who][k]) > 10 && (!hp0 || hp1)) return; // The hit that kills is always noted
     const long h = g_dmgNoteHead;
     if (h - g_dmgNoteTail >= 32) return;
     DmgNote& r = g_dmgNote[h & 31];
@@ -433,6 +434,8 @@ static inline bool NodesPartnerLinked(); // nodes.h: the partner's status came w
 //   off.
 // - WB_SAVE (added): it ends in a save. In the partner's game it waits until that player can be put back where they are
 //   (saves.h).
+// - WB_WAIT: a gate that waits for both players. Its request isn't posted: waits.h takes it, and posts the event once
+//   both are there. WB_WAITED says that a gate had opened in the save that was loaded.
 // What the other machine should get while it is loading waits here, for two minutes at most.
 #include "world/world_beats.h"
 #include "menu/saves.h"
@@ -450,8 +453,13 @@ enum : uint8_t
     WB_ANSWER = 4,
     WB_LOCAL = 8,
     WB_ECHO = 16,
-    WB_SAVE = 32
+    WB_SAVE = 32,
+    WB_WAIT = 64,
+    WB_WAITED = 128
 };
+static void WaitReq(uint64_t node); // waits.h, like the next two
+static int WaitOpens(uint64_t node, bool fromHost); // 0: it has opened already, 1: it opens here alone, 2: in both
+static void WaitsTick();
 static volatile long g_wbSent = 0, g_wbHeld = 0, g_wbFlushed = 0, g_wbAged = 0, g_wbDone = 0, g_wbEcho = 0, g_wbOff = 0,
                      g_wbFull = 0, g_wbChained = 0, g_wbUnrouted = 0, g_wbOwn = 0, g_wbOwnNot = 0, g_wbTwice = 0,
                      g_wbFlood = 0, g_wbFrames = 0;
@@ -721,6 +729,11 @@ static int WorldReq(const WorldBeat* wb, const uint8_t* b, uint32_t n)
         return (wb->mode & WB_PARTNER) ? 3 : 0;
     } // Off: the partner-only beats are dropped, the rest stays each game's own
     const uint64_t node = BusH(b, 0), inst = BusH(b, 8);
+    if (wb->mode & (WB_WAIT | WB_WAITED))
+    {
+        WaitReq(node);
+        return 3;
+    }
     const DWORD now = GetTickCount() | 1;
     // Set off by one of the partner's beats here
     const bool theirs = inst == kPartnerHandle || inst == kHerDoorHandle || WorldBeatOf(inst);
@@ -1046,7 +1059,19 @@ static int __cdecl hEvtPost(uint32_t id, const void* p, uint32_t n) // The main 
         const uint8_t k = g_evtKindOf[eid];
         if (g_busReady && p && k < BK_N && BusNodeKind(k))
         { // A node's event: applied here, and the host's also goes to the client
-            if (g_isHost && g_busMode >= 2 && g_nodesOn)
+            int gate = -1; // A gate that waits for both players opens: in this game alone, or in both
+            __try
+            {
+                const uint8_t* b = static_cast<const uint8_t*>(p);
+                const WorldBeat* wb = k == BK_NBCAST && BusSizeOk(k, b, n) ? WorldBeatOf(BusH(b, 0)) : nullptr;
+                if (wb && (wb->mode & WB_WAIT)) gate = WaitOpens(BusH(b, 0), false);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                InterlockedIncrement(&g_busFaults);
+            }
+            if (!gate) return 0;
+            if (g_isHost && g_busMode >= 2 && g_nodesOn && gate != 1)
             {
                 __try
                 {
@@ -1174,7 +1199,12 @@ static void BusApplyIn(uintptr_t bus, uint8_t k, uint8_t* w, uint32_t len, const
         InterlockedIncrement(&g_busNoKind);
         return;
     } // Of a grab only its end comes over, and only to the host
-    if (wb)
+    if (wb && (wb->mode & WB_WAIT))
+    { // A gate opens in both games, on the host's word: what follows is each player's own, so nothing is held back
+        if (g_isHost || !WaitOpens(BusH(w, 0), true)) return;
+        BusSetH(w, 8, BusMe());
+    }
+    else if (wb)
     {
         if (!g_isHost && !(wb->mode & WB_PARTNER) && WbEchoTake(BusH(w, 0)))
         {
@@ -1342,7 +1372,7 @@ static void BusDrainIn(uintptr_t bus)
         }
         BusNodeSource(k, w);
         const WorldBeat* wb = k == BK_NBCAST ? WorldBeatOf(BusH(w, 0)) : nullptr;
-        if (wb && (!WbOn() || (wb->mode & WB_LOCAL))) continue;
+        if (wb && (!WbOn() || (wb->mode & (WB_LOCAL | WB_WAITED)))) continue;
         if (wb && (wb->mode & WB_SAVE))
         { // A save waits for its moment. This client's own, back from the host, has already been made.
             if (!g_isHost && !(wb->mode & WB_PARTNER) && WbEchoTake(BusH(w, 0)))
@@ -1385,7 +1415,8 @@ static void __fastcall hEvtFlush(void* bus, void* edx)
             }
             InterlockedIncrement(&g_busFaults);
         }
-        NodesParticipantsTick(); // It has its own exception guard
+        NodesParticipantsTick(); // These have their own exception guards
+        WaitsTick();
     }
     oEvtFlush(bus, edx);
 }

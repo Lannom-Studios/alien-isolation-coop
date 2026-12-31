@@ -38,6 +38,7 @@ They need no game. For the first one, run `npm ci` in `server` once (it needs No
 |---|---|
 | `tests\link\build.cmd`, then `python tests\link\run.py` | the server, the lobbies, the link on good and bad networks, the installers, the reports of the telemetry edition |
 | `wsl python3 tests/link/linux.py` | the Linux installer and launcher |
+| `tests\wait\build.cmd` | what waits for both players: the rule on two simulated machines |
 | `python tests\menu\menu_text.py` | every Multiplayer page, and whether each text fits |
 | `python tests\voice\voicetest.py` | the voice chat, with computer-made speech |
 

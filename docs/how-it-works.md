@@ -11,6 +11,7 @@ Both players run the whole game, each with their own player, their own first-per
 - **The partner** is an extra character in each game. The game takes it for a person without a mind of its own. It moves, aims and climbs as the other player does, a fraction of a second later.
 - **One of the two is the host.** The host's Alien, androids and people decide what to do. In the other game, the client's, the same characters are copies: their own minds are switched off, and they repeat what the host's do.
 - **The levels' scripts run in both games.** What one player does to the world, such as starting a generator, is passed on and happens in the other game too. What the host's characters do to the script (a door they open, a scene they finish) is repeated in the client's script.
+- **Some steps of the story wait for both players:** a film that moves them somewhere else, the end of a level. If a scene takes the player's controls before that (a shuttle that shuts its door and flies off), the wait comes before the scene. Each game tells the other whether its player is ready, and the host lets both go on at the same moment (`src/world/waits.h`).
 - **Damage** goes to whoever owns the victim. A hit on the partner's character is sent to the partner's game, where it hurts their player. A client's hit on an enemy is sent to the host.
 
 The game's own code still has parts of a multiplayer mode that was never finished: characters that collect their own actions for sending, and an event system built to cross a network. The mod uses these where they are sound.
@@ -46,7 +47,7 @@ A handle (a number that names an entity of the level) is the same on both machin
 
 ## The link
 
-Two games find each other through a small server by a lobby code, and then talk through Cloudflare's relay, encrypted with keys that only the two of them have. [The server's readme](../server/README.md) describes it.
+Two games find each other through a small server by a lobby code, and then talk through Cloudflare's relay, encrypted with keys that only the two of them have. Each keeps two addresses there, because now and then the relay stops answering one of them. [The server's readme](../server/README.md) describes it.
 
 Positions and poses are sent about 30 times a second, and only the newest counts. They're played back a moment behind the newest one, so that a late packet doesn't make anybody jump. Everything that must not get lost (an action, a hit, a door) goes over a reliable channel in order, with the time at which it happened.
 

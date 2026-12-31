@@ -11,7 +11,14 @@
 //  file           the file for the last room
 //  wait           how many seconds to wait for the partner
 //  uptime         for how many days this PC claims to have been on
+//  age            for how many seconds the room claims to have been open, from 3 s after the link is up on
+//  strict         1: every address on the relay is as if it had an IP of its own, so nothing comes from one of the
+//                 partner's that this player hasn't been told of
 //  mute           nothing gets out for so many seconds, beginning 2 s after the link is up
+//  down           nothing gets out or in for so many seconds, beginning 4 s after the link is up
+//  cut            the relay forgets this player's address on the way in use, so many seconds after the link is up; more
+//                 than one time can be given, with commas. cutout, cutin: only what goes to the relay is lost, or only
+//                 what comes from it. cutall: the addresses on both ways at once
 //  creds          how many seconds the relay's credentials last, as far as this program knows
 //  leave          how many seconds after the end it leaves the lobby (without it, it is gone without a word)
 #define COOPCLOUD_TEST
@@ -65,7 +72,14 @@ int main(int argc, char** argv)
     Random(&g_who, 4);
     srand(g_who);
     const double loss = g_fault.loss;
-    const uint32_t mute = (uint32_t)(num("mute", 0) * 1000), creds = (uint32_t)(num("creds", 0) * 1000);
+    g_fault.strict = num("strict", 0) != 0;
+    const uint32_t mute = (uint32_t)(num("mute", 0) * 1000), creds = (uint32_t)(num("creds", 0) * 1000),
+                   down = (uint32_t)(num("down", 0) * 1000);
+    uint32_t age = (uint32_t)(num("age", 0) * 1000);
+    std::vector<std::pair<uint32_t, std::string>> cuts;
+    for (const char* k : {"cut", "cutout", "cutin", "cutall"})
+        for (const char* p = o[k].c_str(); *p; p += strcspn(p, ","), p += *p == ',')
+            cuts.push_back({(uint32_t)(atof(p) * 1000), k});
     uint32_t firstLink = 0;
     const std::string build = o.count("build") ? o["build"] : "test";
     const std::wstring file(o["file"].begin(), o["file"].end());
@@ -151,10 +165,35 @@ int main(int argc, char** argv)
             Lock k;
             if (R.credsMs) R.credsMs = creds;
         }
+        for (auto& c : cuts)
+        {
+            if (!firstLink || c.second.empty() || Since(firstLink, now) < (int32_t)c.first) continue;
+            Lock k;
+            printf("CUT %s after %.1f s\n", c.second.c_str(), c.first / 1000.0);
+            for (int i = 0; i < 2; i++)
+            {
+                if (i != S.send && c.second != "cutall") continue;
+                if (c.second != "cutin") g_fault.noOut.push_back(W[i].t.s);
+                if (c.second != "cutout") g_fault.noIn.push_back(W[i].t.s);
+            }
+            c.second.clear();
+        }
         if (mute && firstLink)
         {
             const bool quiet = Since(firstLink, now) > 2000 && Since(firstLink, now) < (int32_t)(2000 + mute);
             g_fault.loss = quiet ? 1 : loss;
+        }
+        if (down && firstLink)
+        {
+            Lock k;
+            g_fault.deaf = Since(firstLink, now) > 4000 && Since(firstLink, now) < (int32_t)(4000 + down);
+            g_fault.loss = g_fault.deaf ? 1 : loss;
+        }
+        if (age && firstLink && Since(firstLink, now) > 3000)
+        {
+            Lock k;
+            R.since -= age;
+            age = 0;
         }
         if (!linkedAt)
         {

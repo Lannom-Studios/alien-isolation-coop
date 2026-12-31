@@ -62,11 +62,11 @@ static void __fastcall hLevelStart(void* flow, void* edx)
     {
         s_through = false;
         g_slSince = 0;
-        StageIs(STAGE_LOADING);
+        StageIs(STAGE_LOADING, true);
     }
     else if (ok)
     {
-        StageIs(STAGE_LINE);
+        StageIs(STAGE_LINE, true);
         if (ph == 3 && !s_through)
         {
             const DWORD now = GetTickCount();
@@ -106,7 +106,7 @@ static void LoaderLine()
     g_slSince = t0;
     for (;;)
     {
-        StageIs(STAGE_LINE);
+        StageIs(STAGE_LINE, true);
         uint8_t quits = 0;
         SafeCopy(g_base + RVA_QUITTING, &quits, 1);
         if (quits || !g_startTogether || !StartWaits(GetTickCount(), t0)) break;
@@ -157,8 +157,8 @@ static void StartPoll() // main loop, before the status goes out: the stages tha
 {
     static DWORD s_play = 0;
     const DWORD now = GetTickCount();
-    uintptr_t m = 0, f = 0;
-    uint32_t st = 0;
+    uintptr_t m = 0, f = 0, p = 0;
+    uint32_t st = 0, why = PAUSE_LOAD;
     if (!g_levelName[0] || !_stricmp(g_levelName, "FRONTEND"))
         StageIs(STAGE_NONE);
     else if (SafeRead(g_base + RVA_MAIN, &m) && m && SafeRead(m + 0x48, &f) && f && SafeCopy(f + 8, &st, 4))
@@ -167,9 +167,11 @@ static void StartPoll() // main loop, before the status goes out: the stages tha
             StageIs(STAGE_OVER);
         else if (st == 4 && LocalPlayer() && g_levelRunning)
             StageIs(STAGE_PLAYING);
-        else if (st == 4 && g_myStage == STAGE_PLAYING && MsAge(g_slPlayMs, now) < 10000)
+        else if (st == 4 && g_myStage == STAGE_PLAYING &&
+                 (MsAge(g_slPlayMs, now) < 10000 ||
+                     (SafeRead(g_base + RVA_PAUSE, &p) && p && SafeCopy(p + 4, &why, 4) && !(why & PAUSE_LOAD))))
         {
-        } // its start has just ended: "loading" would count the load twice and drop what waits for this world
+        } // Its start has just ended, or the script builds the player anew in another suit: the level plays on
         else if (g_myStage != STAGE_LINE)
             StageIs(STAGE_LOADING); // no player yet: the loader or the level's start; only the hooks see the lines
     }
